@@ -42,10 +42,12 @@ async function startController(t, files) {
     if (child.exitCode === null) await once(child, "exit");
     rmSync(dir, { recursive: true, force: true });
   });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
   await Promise.race([
     once(child.stdout, "data"),
-    once(child, "exit").then(() => {
-      throw Object.assign(new Error("Server exited"), { dir });
+    once(child, "close").then(() => {
+      throw Object.assign(new Error(`Server exited: ${stderr.trim()}`), { dir });
     }),
     new Promise((_, reject) => {
       const timer = setTimeout(
@@ -150,7 +152,7 @@ test("an empty lock is not reclaimed while the controller that created it is sti
       [`controller.lock.${process.pid}`]: String(process.pid),
     }),
     (e) => {
-      assert.match(e.message, /Server exited/);
+      assert.match(e.message, /Server exited: Controller is already running/);
       assert.equal(readFileSync(join(e.dir, "controller.lock"), "utf8"), "");
       return true;
     },
@@ -158,9 +160,19 @@ test("an empty lock is not reclaimed while the controller that created it is sti
 });
 test("a token that cannot be read stops startup and releases the lock", async (t) => {
   await assert.rejects(startController(t, { token: null }), (e) => {
-    assert.match(e.message, /Server exited/);
+    assert.match(e.message, /Server exited: Cannot read the local access token/);
     assert.ok(existsSync(join(e.dir, "token")));
     assert.ok(!existsSync(join(e.dir, "controller.lock")));
     return true;
   });
+});
+test("a lock that cannot be inspected stops startup and is left in place", async (t) => {
+  await assert.rejects(
+    startController(t, { "controller.lock": null }),
+    (e) => {
+      assert.match(e.message, /Server exited: EISDIR/);
+      assert.ok(existsSync(join(e.dir, "controller.lock")));
+      return true;
+    },
+  );
 });

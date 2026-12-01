@@ -45,13 +45,16 @@ try {
       const pid = Number(content);
       // A lock left empty by a crash reads as 0, and signalling 0 targets this process's
       // own group, which always succeeds. Only a real PID can prove another controller.
-      if (Number.isInteger(pid) && pid > 0) process.kill(pid, 0);
+      // Anything that is not a PID a process could have was not written by a controller.
+      if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+        process.kill(pid, 0);
       else throw Object.assign(new Error("Stale lock"), { code: "ESRCH" });
       throw new Error("Controller is already running");
     } catch (e) {
-      if (e.message === "Controller is already running" || e.code === "EPERM")
-        throw e;
-      if (e.code !== "ENOENT") unlinkSync(lock);
+      // Reclaim the lock only when its owner is known to be gone. A lock that could not
+      // be inspected may still be held, so any other error stops startup.
+      if (e.code === "ESRCH") unlinkSync(lock);
+      else if (e.code !== "ENOENT") throw e;
     }
   }
   // Link a fully written file into place, so the lock never exists without its PID and
@@ -80,7 +83,9 @@ try {
   // not be read would lock out every client that holds it.
   if (e.code !== "ENOENT") {
     console.error(`Cannot read the local access token: ${e.message}`);
-    unlinkSync(lock);
+    try {
+      unlinkSync(lock);
+    } catch {}
     process.exit(1);
   }
   token = "";
