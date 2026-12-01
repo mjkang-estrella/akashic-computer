@@ -1,6 +1,7 @@
 import http from "node:http";
 import {
   readFileSync,
+  readdirSync,
   writeFileSync,
   linkSync,
   rmSync,
@@ -24,8 +25,21 @@ try {
       let content = readFileSync(lock, "utf8");
       if (!content.trim()) {
         // Without hard links a starting controller creates the lock an instant before
-        // writing its PID. Look again before deciding an empty lock was left by a crash.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+        // writing its PID, and keeps its staging file until it has. A live staging file
+        // therefore means the lock is being taken, not that a crash left it empty.
+        const starting = readdirSync(stateDir).some((name) => {
+          if (!name.startsWith("controller.lock.")) return false;
+          const other = Number(name.slice("controller.lock.".length));
+          if (!Number.isInteger(other) || other <= 0 || other === process.pid)
+            return false;
+          try {
+            process.kill(other, 0);
+            return true;
+          } catch (e) {
+            return e.code === "EPERM";
+          }
+        });
+        if (starting) throw new Error("Controller is already running");
         content = readFileSync(lock, "utf8");
       }
       const pid = Number(content);
@@ -64,7 +78,11 @@ try {
 } catch (e) {
   // Only a missing file means there is no token yet. Replacing one that merely could
   // not be read would lock out every client that holds it.
-  if (e.code !== "ENOENT") throw e;
+  if (e.code !== "ENOENT") {
+    console.error(`Cannot read the local access token: ${e.message}`);
+    unlinkSync(lock);
+    process.exit(1);
+  }
   token = "";
 }
 // An empty token would compare equal to a request that sends no credential at all.

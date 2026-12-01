@@ -7,6 +7,7 @@ import {
   rmSync,
   readFileSync,
   statSync,
+  existsSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -27,8 +28,10 @@ async function startController(t, files) {
     join(dir, "config.json"),
     JSON.stringify({ endpoint: "http://127.0.0.1:1/v1", fleetRoot: dir, port }),
   );
+  // A null content creates a directory, which stands in for a file that cannot be read.
   for (const [name, content] of Object.entries(files))
-    writeFileSync(join(dir, name), content);
+    if (content === null) mkdirSync(join(dir, name));
+    else writeFileSync(join(dir, name), content);
   const child = spawn(process.execPath, ["src/server.mjs"], {
     cwd: new URL("..", import.meta.url),
     env: { ...process.env, AKASHIC_STATE_DIR: dir },
@@ -42,7 +45,7 @@ async function startController(t, files) {
   await Promise.race([
     once(child.stdout, "data"),
     once(child, "exit").then(() => {
-      throw new Error("Server exited");
+      throw Object.assign(new Error("Server exited"), { dir });
     }),
     new Promise((_, reject) => {
       const timer = setTimeout(
@@ -139,4 +142,25 @@ test("an empty token file or lock left by a crash cannot disable authentication 
   if (process.platform !== "win32")
     assert.equal(statSync(join(dir, "token")).mode & 0o777, 0o600);
   assert.equal((await post({ Authorization: `Bearer ${token}` })).status, 200);
+});
+test("an empty lock is not reclaimed while the controller that created it is still starting", async (t) => {
+  await assert.rejects(
+    startController(t, {
+      "controller.lock": "",
+      [`controller.lock.${process.pid}`]: String(process.pid),
+    }),
+    (e) => {
+      assert.match(e.message, /Server exited/);
+      assert.equal(readFileSync(join(e.dir, "controller.lock"), "utf8"), "");
+      return true;
+    },
+  );
+});
+test("a token that cannot be read stops startup and releases the lock", async (t) => {
+  await assert.rejects(startController(t, { token: null }), (e) => {
+    assert.match(e.message, /Server exited/);
+    assert.ok(existsSync(join(e.dir, "token")));
+    assert.ok(!existsSync(join(e.dir, "controller.lock")));
+    return true;
+  });
 });
