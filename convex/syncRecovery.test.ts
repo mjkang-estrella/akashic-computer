@@ -4,6 +4,7 @@ import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { internal } from "./_generated/api";
 import schema from "./schema";
+import { classifyHuggingFaceRepo, compactClassification } from "../src/lib/atlas/huggingface";
 
 const modules = import.meta.glob("./**/*.*s");
 afterEach(() => {
@@ -72,7 +73,23 @@ describe("audit recovery", () => {
       await ctx.db.insert("monitoredSources", qwenSource);
       return await ctx.db.insert("syncRuns", auditRun(Date.now(), ["Qwen", "Other"]));
     });
+    await t.run((ctx) => ctx.db.insert("sourceRepositories", sourceRepo("hub-1", "Qwen/Qwen3-8B-lora", "skipped", "newer")));
     await t.mutation(internal.sync.cancelRunningAudit, { reason: "operator", now: 10 });
+
+    // A snapshot fetched before the cancellation must not replace what is stored now.
+    expect(await t.mutation(internal.sync.applyRepoResult, {
+      classification: compactClassification(classifyHuggingFaceRepo(
+        { id: "Qwen/Qwen3-8B-lora", author: "Qwen", sha: "older" },
+        { owner: "Qwen", role: "creator", familyIds: ["qwen"] },
+      )),
+      sourceOwner: "Qwen",
+      runId,
+      now: 15,
+    })).toEqual({ status: "skipped", reason: "audit run is no longer active" });
+    await t.mutation(internal.sync.markAuditMissing, { owner: "Qwen", seen: [], runId, now: 15 });
+    expect(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("sourceRepositories").first()))
+      .toMatchObject({ headSha: "newer", missingCount: 0 });
 
     await t.mutation(internal.sync.recordAuditRetry, {
       runId, owner: "Qwen", message: "late retry", nextRetryAt: 30, now: 20,
@@ -124,11 +141,48 @@ describe("audit recovery", () => {
   });
 });
 
+describe("webhook recovery", () => {
+  it("processes a removed repository that returns at the commit already recorded", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const eventId = await t.run(async (ctx) => {
+      await ctx.db.insert("monitoredSources", qwenSource);
+      await ctx.db.insert("sourceRepositories", {
+        ...sourceRepo("hub-2", "Qwen/Qwen3-4B-lora", "missing", "same"),
+        weightManifestHash: "manifest",
+        weightsLastModifiedAt: 1,
+      });
+      return await ctx.db.insert("webhookEvents", {
+        dedupeKey: "hub-2:repo:update:same",
+        repoId: "hub-2",
+        repoName: "Qwen/Qwen3-4B-lora",
+        owner: "Qwen",
+        scope: "repo",
+        action: "update",
+        status: "pending",
+        receivedAt: 1,
+      });
+    });
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) =>
+      String(input).includes("/api/models/Qwen/Qwen3-4B-lora?")
+        ? Response.json({ id: "Qwen/Qwen3-4B-lora", author: "Qwen", sha: "same" })
+        : new Response("", { status: 404 })));
+
+    await t.action(internal.sync.processWebhook, { eventId, attempt: 0 });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // The unchanged-commit shortcut would have left it missing.
+    expect(await t.run((ctx) => ctx.db.query("sourceRepositories").first()))
+      .toMatchObject({ repoId: "hub-2", status: "skipped", missingCount: 0 });
+    expect(await t.run((ctx) => ctx.db.get(eventId))).toMatchObject({ status: "processed" });
+  });
+});
+
 describe("health alert delivery", () => {
-  it("reports a transition again after its delivery failed", async () => {
+  it("reports a transition again after its delivery failed without changing the recorded state", async () => {
     vi.stubEnv("CATALOG_ALERT_WEBHOOK_URL", "https://alerts.test/hook");
     const t = convexTest(schema, modules);
-    await t.run((ctx) => ctx.db.insert("webhookEvents", {
+    const eventId = await t.run((ctx) => ctx.db.insert("webhookEvents", {
       dedupeKey: "stuck",
       repoId: "stuck",
       repoName: "Qwen/stuck",
@@ -140,21 +194,28 @@ describe("health alert delivery", () => {
     }));
     const fetchMock = vi.fn<typeof fetch>(async () => new Response("", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
+    const alert = (kind: string) => t.run(async (ctx) =>
+      (await ctx.db.query("catalogHealthAlerts").collect()).find((row) => row.kind === kind));
 
+    // With no sources and a stuck webhook, two alerts activate; both must be attempted.
     await expect(t.action(internal.health.checkCatalogHealth, {})).rejects.toThrow(/delivery failed/);
-    const attempted = fetchMock.mock.calls.length;
-    expect(attempted).toBeGreaterThan(0);
-    expect((await t.run((ctx) => ctx.db.query("catalogHealthAlerts").collect()))
-      .filter((alert) => alert.active)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await alert("webhook_stale")).toMatchObject({ active: true, deliveryPending: true });
 
     fetchMock.mockImplementation(async () => new Response("", { status: 200 }));
     const retried = await t.action(internal.health.checkCatalogHealth, {});
-    expect(retried.activated).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "webhook_stale" }),
-    ]));
-    // Every alert was attempted the first time, not only the one before the failure.
-    expect(retried.activated).toHaveLength(attempted);
+    expect(retried.activated.map((item) => item.kind).sort()).toEqual(["catalog_stale", "webhook_stale"]);
     expect(await t.action(internal.health.checkCatalogHealth, {})).toEqual({ activated: [], resolved: [] });
+
+    // A failed "resolved" notice keeps the alert resolved and is sent again.
+    await t.run((ctx) => ctx.db.patch(eventId, { status: "processed" }));
+    fetchMock.mockImplementation(async () => new Response("", { status: 500 }));
+    await expect(t.action(internal.health.checkCatalogHealth, {})).rejects.toThrow(/delivery failed/);
+    expect(await alert("webhook_stale")).toMatchObject({ active: false, deliveryPending: true });
+    fetchMock.mockImplementation(async () => new Response("", { status: 200 }));
+    expect((await t.action(internal.health.checkCatalogHealth, {})).resolved)
+      .toEqual([expect.objectContaining({ kind: "webhook_stale" })]);
+    expect((await alert("webhook_stale"))?.deliveryPending).toBeUndefined();
   });
 });
 

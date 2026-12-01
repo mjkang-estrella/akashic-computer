@@ -449,6 +449,13 @@ export const applyRepoResult = internalMutation({
       .withIndex("by_owner", (q) => q.eq("owner", args.sourceOwner))
       .first();
     if (!source) throw new Error(`Unmonitored source ${args.sourceOwner}`);
+    const run = await ctx.db.get(args.runId);
+    if (!run) throw new Error("Sync run was deleted");
+    // A cancelled or replaced audit may still deliver a snapshot fetched before a newer
+    // run or webhook published the repository, so its late results are dropped.
+    if (run.kind === "audit" && run.status !== "running") {
+      return { status: "skipped" as const, reason: "audit run is no longer active" };
+    }
     const classification = args.classification as IngestionClassification;
     const repo = classification.status === "publishable" ? classification.parsed.repo : classification.repo;
     const priorById = await ctx.db
@@ -488,8 +495,6 @@ export const applyRepoResult = internalMutation({
       await ctx.db.patch(sourceRepoId, { skipReason: undefined });
     }
 
-    const run = await ctx.db.get(args.runId);
-    if (!run) throw new Error("Sync run was deleted");
     if (classification.status === "skipped") {
       if (run.kind !== "audit") {
         await ctx.db.patch(args.runId, {
@@ -1033,7 +1038,8 @@ export const recoverStalledWebhooks = internalMutation({
   },
 });
 
-// A full audit paces at most 100 sources a minute apart, so it finishes well inside this.
+// Far longer than a healthy audit takes. A slow audit that is still alive past this is
+// stopped safely: its next source sees that the run is no longer running.
 const STALE_AUDIT_MS = 6 * 60 * 60 * 1000;
 
 export const startDailyAudit = internalMutation({

@@ -2,8 +2,8 @@ import http from "node:http";
 import {
   readFileSync,
   writeFileSync,
-  openSync,
-  closeSync,
+  linkSync,
+  chmodSync,
   unlinkSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
@@ -33,9 +33,15 @@ try {
       if (e.code !== "ENOENT") unlinkSync(lock);
     }
   }
-  const fd = openSync(lock, "wx", 0o600);
-  writeFileSync(fd, String(process.pid));
-  closeSync(fd);
+  // Link a fully written file into place, so the lock never exists without its PID and
+  // a controller starting at the same moment cannot mistake it for a stale one.
+  const pending = `${lock}.${process.pid}`;
+  writeFileSync(pending, String(process.pid), { mode: 0o600 });
+  try {
+    linkSync(pending, lock);
+  } finally {
+    unlinkSync(pending);
+  }
 } catch (e) {
   console.error(e.message);
   process.exit(1);
@@ -51,6 +57,8 @@ try {
 if (!token) {
   token = randomBytes(32).toString("hex");
   writeFileSync(tokenPath, token, { mode: 0o600 });
+  // The mode above only applies to a new file; an existing empty one keeps its own.
+  chmodSync(tokenPath, 0o600);
 }
 const store = new Store(stateDir);
 const fleet = new Fleet(config);

@@ -275,8 +275,8 @@ repository that the Hub lists again is ingested again even at the same SHA.
 
 Only one audit runs at a time. An audit still marked running six hours after
 it started is treated as dead: the next start closes it as degraded and begins
-a new run. A source that finishes after its run was cancelled or replaced is
-ignored.
+a new run. Results from a source that finishes after its run was cancelled or
+replaced are discarded.
 
 Freshness is calculated per enabled organization. A source is current for 26
 hours after its latest successful audit. The catalog is `degraded` when some
@@ -328,7 +328,7 @@ The hourly health watchdog records state transitions in `catalogHealthAlerts`.
 Set `CATALOG_ALERT_WEBHOOK_URL` to a Slack- or Discord-compatible incoming
 webhook to receive transition notifications; otherwise transitions are emitted
 to Convex logs. A notification that fails to deliver is sent again by the next
-hourly check.
+hourly check; the recorded health state is not changed by a delivery failure.
 
 An accepted webhook is stale after 10 minutes without processing. The catalog
 is globally stale when no monitored source has succeeded in 26 hours. The Convex

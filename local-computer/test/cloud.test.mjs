@@ -206,7 +206,7 @@ test("a host without a state still reports a status the cloud accepts", async (t
   assert.equal(calls[0].args.devices[0].status, "unknown");
 });
 
-test("an oversized output is trimmed so its report cannot be rejected forever", async (t) => {
+test("an oversized output is trimmed, and never reported as a complete answer", async (t) => {
   const calls = [];
   const { relay, store } = setup(t, async (op, args) => {
     calls.push({ op, args });
@@ -214,11 +214,38 @@ test("an oversized output is trimmed so its report cannot be rejected forever", 
   });
   const job = store.enqueue(store.createSession().id, "hi", "oversized", 512,
     { cloudJobId: "job", cloudLeaseId: "lease" });
-  job.status = "failed";
+  job.status = "succeeded";
   job.output = "x".repeat(300001);
   await relay.report(job);
   assert.equal(calls[0].args.content.length, 300000);
+  assert.equal(calls[0].args.status, "failed");
+  assert.match(calls[0].args.error, /exceeded the size/);
+  assert.equal(job.output.length, 300001);
   assert.equal(job.cloudCompleted, true);
+});
+
+test("a pause is logged once, and again when the same error returns after a recovery", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  let fail = true;
+  const { relay } = setup(t, async (op) => {
+    if (fail) throw new Error("offline");
+    return op === "claim" ? null : { connectorId: "connector" };
+  });
+  const attempt = async () => {
+    relay.lastHeartbeat = 0;
+    relay.lastClaim = 0;
+    relay.nextAttempt = 0;
+    await relay.tick();
+  };
+  await attempt();
+  await attempt();
+  assert.equal(log.mock.callCount(), 1);
+  fail = false;
+  await attempt();
+  fail = true;
+  await attempt();
+  assert.equal(log.mock.callCount(), 2);
+  assert.match(log.mock.calls[1].arguments[0], /offline/);
 });
 
 test("a non-JSON error response keeps its HTTP status", async (t) => {

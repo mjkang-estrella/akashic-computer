@@ -42,6 +42,8 @@ export const recordHealth = internalMutation({
         if (check.stale) activated.push({ kind: check.kind, message: check.message });
         continue;
       }
+      // A transition whose notification failed is reported again for the current state.
+      const undelivered = existing.deliveryPending === true;
       if (check.stale) {
         await ctx.db.patch(existing._id, {
           active: true,
@@ -49,31 +51,33 @@ export const recordHealth = internalMutation({
           firstDetectedAt: existing.active ? existing.firstDetectedAt : args.now,
           lastCheckedAt: args.now,
           resolvedAt: undefined,
+          deliveryPending: undefined,
         });
-        if (!existing.active) activated.push({ kind: check.kind, message: check.message });
+        if (!existing.active || undelivered) activated.push({ kind: check.kind, message: check.message });
       } else {
         await ctx.db.patch(existing._id, {
           active: false,
           message: check.message,
           lastCheckedAt: args.now,
           resolvedAt: existing.active ? args.now : existing.resolvedAt,
+          deliveryPending: undefined,
         });
-        if (existing.active) resolved.push({ kind: check.kind, message: check.message });
+        if (existing.active || undelivered) resolved.push({ kind: check.kind, message: check.message });
       }
     }
     return { activated, resolved };
   },
 });
 
-export const revertTransition = internalMutation({
-  args: { kind: alertKind, active: v.boolean() },
+export const markUndelivered = internalMutation({
+  args: { kind: alertKind },
   returns: v.null(),
   handler: async (ctx, args) => {
     const alert = await ctx.db
       .query("catalogHealthAlerts")
       .withIndex("by_kind", (q) => q.eq("kind", args.kind))
       .first();
-    if (alert) await ctx.db.patch(alert._id, { active: args.active });
+    if (alert) await ctx.db.patch(alert._id, { deliveryPending: true });
     return null;
   },
 });
@@ -125,19 +129,19 @@ export const checkCatalogHealth = internalAction({
       ],
     });
     // The transitions are already recorded, so a delivery that fails here would never be
-    // retried. Undo that one transition so the next check reports it again, and still
-    // attempt the others.
+    // retried. Flag that alert so the next check reports it again, leave the recorded
+    // health state as observed, and still attempt the others.
     const failures: unknown[] = [];
-    const deliver = async (alert: HealthTransition, text: string, wasActive: boolean) => {
+    const deliver = async (alert: HealthTransition, text: string) => {
       try {
         await sendAlert(text);
       } catch (error) {
         failures.push(error);
-        await ctx.runMutation(internal.health.revertTransition, { kind: alert.kind, active: wasActive });
+        await ctx.runMutation(internal.health.markUndelivered, { kind: alert.kind });
       }
     };
-    for (const alert of result.activated) await deliver(alert, `[Akashic] ${alert.message}`, false);
-    for (const alert of result.resolved) await deliver(alert, `[Akashic resolved] ${alert.message}`, true);
+    for (const alert of result.activated) await deliver(alert, `[Akashic] ${alert.message}`);
+    for (const alert of result.resolved) await deliver(alert, `[Akashic resolved] ${alert.message}`);
     if (failures.length > 0) throw failures[0];
     return result;
   },

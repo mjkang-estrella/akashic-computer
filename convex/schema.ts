@@ -451,6 +451,8 @@ export default defineSchema({
     firstDetectedAt: v.number(),
     lastCheckedAt: v.number(),
     resolvedAt: v.optional(v.number()),
+    // The latest transition was recorded but its notification did not go out.
+    deliveryPending: v.optional(v.boolean()),
   })
     .index("by_kind", ["kind"])
     .index("by_active", ["active"]),

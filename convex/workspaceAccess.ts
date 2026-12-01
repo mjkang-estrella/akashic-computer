@@ -3,21 +3,23 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import type { QueryCtx, MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 
-/** The signed-in allowed account, or null where a caller should see nothing instead of an error. */
-export async function allowedOwner(ctx: QueryCtx | MutationCtx) {
-  const userId = await getAuthUserId(ctx);
-  if (!userId) return null;
+async function isAllowed(ctx: QueryCtx | MutationCtx, userId: Id<"users">) {
   const owner = await ctx.db
     .query("accountOwners")
     .withIndex("by_user", (q) => q.eq("userId", userId))
     .unique();
-  return accountAllowed(owner) ? userId : null;
+  return accountAllowed(owner);
 }
 export async function requireOwner(ctx: QueryCtx | MutationCtx) {
-  if (!(await getAuthUserId(ctx))) throw new Error("Sign in to your workspace.");
-  const userId = await allowedOwner(ctx);
-  if (!userId) throw new Error("Account is not allowed.");
+  const userId = await getAuthUserId(ctx);
+  if (!userId) throw new Error("Sign in to your workspace.");
+  if (!(await isAllowed(ctx, userId))) throw new Error("Account is not allowed.");
   return userId;
+}
+/** The signed-in allowed account, or null where a caller should see nothing instead of an error. */
+export async function allowedOwner(ctx: QueryCtx | MutationCtx) {
+  const userId = await getAuthUserId(ctx);
+  return userId && (await isAllowed(ctx, userId)) ? userId : null;
 }
 export async function ownedConversation(
   ctx: QueryCtx | MutationCtx,
