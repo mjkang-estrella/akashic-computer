@@ -606,6 +606,12 @@ describe("webhook ingestion", () => {
       activated: [{ kind: "catalog_stale", message: "stale" }],
       resolved: [],
     });
+    // Until the notification is acknowledged, the transition is reported again.
+    expect(await t.mutation(internal.health.recordHealth, { ...staleCheck, now: 150 })).toEqual({
+      activated: [{ kind: "catalog_stale", message: "stale" }],
+      resolved: [],
+    });
+    await t.mutation(internal.health.markDelivered, { kind: "catalog_stale" });
     expect(await t.mutation(internal.health.recordHealth, { ...staleCheck, now: 200 })).toEqual({
       activated: [],
       resolved: [],

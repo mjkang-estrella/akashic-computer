@@ -3,7 +3,7 @@ import {
   readFileSync,
   writeFileSync,
   linkSync,
-  chmodSync,
+  rmSync,
   unlinkSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
@@ -39,6 +39,10 @@ try {
   writeFileSync(pending, String(process.pid), { mode: 0o600 });
   try {
     linkSync(pending, lock);
+  } catch (e) {
+    if (e.code === "EEXIST") throw e;
+    // The state directory's filesystem has no hard links; create the lock directly.
+    writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
   } finally {
     unlinkSync(pending);
   }
@@ -56,9 +60,9 @@ try {
 // An empty token would compare equal to a request that sends no credential at all.
 if (!token) {
   token = randomBytes(32).toString("hex");
-  writeFileSync(tokenPath, token, { mode: 0o600 });
-  // The mode above only applies to a new file; an existing empty one keeps its own.
-  chmodSync(tokenPath, 0o600);
+  // Replace rather than rewrite: the mode only applies to a newly created file.
+  rmSync(tokenPath, { force: true });
+  writeFileSync(tokenPath, token, { flag: "wx", mode: 0o600 });
 }
 const store = new Store(stateDir);
 const fleet = new Fleet(config);

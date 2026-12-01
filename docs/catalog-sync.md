@@ -327,8 +327,9 @@ update every Hugging Face webhook to the same value.
 The hourly health watchdog records state transitions in `catalogHealthAlerts`.
 Set `CATALOG_ALERT_WEBHOOK_URL` to a Slack- or Discord-compatible incoming
 webhook to receive transition notifications; otherwise transitions are emitted
-to Convex logs. A notification that fails to deliver is sent again by the next
-hourly check; the recorded health state is not changed by a delivery failure.
+to Convex logs. A transition stays pending until its notification is sent, so
+one that fails or is interrupted is sent again by the next hourly check; the
+recorded health state is not changed by a delivery failure.
 
 An accepted webhook is stale after 10 minutes without processing. The catalog
 is globally stale when no monitored source has succeeded in 26 hours. The Convex

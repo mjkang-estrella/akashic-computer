@@ -6,6 +6,7 @@ import {
   mkdirSync,
   rmSync,
   readFileSync,
+  statSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -135,5 +136,7 @@ test("an empty token file or lock left by a crash cannot disable authentication 
   assert.equal(login.status, 401);
   const token = readFileSync(join(dir, "token"), "utf8");
   assert.match(token, /^[0-9a-f]{64}$/);
+  if (process.platform !== "win32")
+    assert.equal(statSync(join(dir, "token")).mode & 0o777, 0o600);
   assert.equal((await post({ Authorization: `Bearer ${token}` })).status, 200);
 });
