@@ -21,7 +21,14 @@ const lock = join(stateDir, "controller.lock");
 try {
   if (process.platform !== "win32") {
     try {
-      const pid = Number(readFileSync(lock, "utf8"));
+      let content = readFileSync(lock, "utf8");
+      if (!content.trim()) {
+        // Without hard links a starting controller creates the lock an instant before
+        // writing its PID. Look again before deciding an empty lock was left by a crash.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+        content = readFileSync(lock, "utf8");
+      }
+      const pid = Number(content);
       // A lock left empty by a crash reads as 0, and signalling 0 targets this process's
       // own group, which always succeeds. Only a real PID can prove another controller.
       if (Number.isInteger(pid) && pid > 0) process.kill(pid, 0);
@@ -54,7 +61,10 @@ const tokenPath = join(stateDir, "token");
 let token;
 try {
   token = readFileSync(tokenPath, "utf8").trim();
-} catch {
+} catch (e) {
+  // Only a missing file means there is no token yet. Replacing one that merely could
+  // not be read would lock out every client that holds it.
+  if (e.code !== "ENOENT") throw e;
   token = "";
 }
 // An empty token would compare equal to a request that sends no credential at all.

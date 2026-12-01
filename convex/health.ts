@@ -72,14 +72,16 @@ export const recordHealth = internalMutation({
 });
 
 export const markDelivered = internalMutation({
-  args: { kind: alertKind },
+  args: { kind: alertKind, active: v.boolean() },
   returns: v.null(),
   handler: async (ctx, args) => {
     const alert = await ctx.db
       .query("catalogHealthAlerts")
       .withIndex("by_kind", (q) => q.eq("kind", args.kind))
       .first();
-    if (alert) await ctx.db.patch(alert._id, { deliveryPending: undefined });
+    // An overlapping check may have recorded the opposite transition since this one was
+    // sent; that newer transition still has its own notification to deliver.
+    if (alert && alert.active === args.active) await ctx.db.patch(alert._id, { deliveryPending: undefined });
     return null;
   },
 });
@@ -134,16 +136,16 @@ export const checkCatalogHealth = internalAction({
     // failed or interrupted delivery is reported again by the next check. The recorded
     // health state stays as observed, and one failure does not stop the other alerts.
     const failures: unknown[] = [];
-    const deliver = async (alert: HealthTransition, text: string) => {
+    const deliver = async (alert: HealthTransition, text: string, active: boolean) => {
       try {
         await sendAlert(text);
-        await ctx.runMutation(internal.health.markDelivered, { kind: alert.kind });
+        await ctx.runMutation(internal.health.markDelivered, { kind: alert.kind, active });
       } catch (error) {
         failures.push(error);
       }
     };
-    for (const alert of result.activated) await deliver(alert, `[Akashic] ${alert.message}`);
-    for (const alert of result.resolved) await deliver(alert, `[Akashic resolved] ${alert.message}`);
+    for (const alert of result.activated) await deliver(alert, `[Akashic] ${alert.message}`, true);
+    for (const alert of result.resolved) await deliver(alert, `[Akashic resolved] ${alert.message}`, false);
     if (failures.length > 0) throw failures[0];
     return result;
   },
