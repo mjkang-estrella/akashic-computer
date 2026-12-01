@@ -3,15 +3,23 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import type { QueryCtx, MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 
-export async function requireOwner(ctx: QueryCtx | MutationCtx) {
-  const userId = await getAuthUserId(ctx);
-  if (!userId) throw new Error("Sign in to your workspace.");
+async function isAllowed(ctx: QueryCtx | MutationCtx, userId: Id<"users">) {
   const owner = await ctx.db
     .query("accountOwners")
     .withIndex("by_user", (q) => q.eq("userId", userId))
     .unique();
-  if (!accountAllowed(owner)) throw new Error("Account is not allowed.");
+  return accountAllowed(owner);
+}
+export async function requireOwner(ctx: QueryCtx | MutationCtx) {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) throw new Error("Sign in to your workspace.");
+  if (!(await isAllowed(ctx, userId))) throw new Error("Account is not allowed.");
   return userId;
+}
+/** The signed-in allowed account, or null where a caller should see nothing instead of an error. */
+export async function allowedOwner(ctx: QueryCtx | MutationCtx) {
+  const userId = await getAuthUserId(ctx);
+  return userId && (await isAllowed(ctx, userId)) ? userId : null;
 }
 export async function ownedConversation(
   ctx: QueryCtx | MutationCtx,

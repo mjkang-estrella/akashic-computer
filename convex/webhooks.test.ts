@@ -606,6 +606,15 @@ describe("webhook ingestion", () => {
       activated: [{ kind: "catalog_stale", message: "stale" }],
       resolved: [],
     });
+    // Until the notification is acknowledged, the transition is reported again.
+    expect(await t.mutation(internal.health.recordHealth, { ...staleCheck, now: 150 })).toEqual({
+      activated: [{ kind: "catalog_stale", message: "stale" }],
+      resolved: [],
+    });
+    // An acknowledgement for the opposite state belongs to an older transition.
+    await t.mutation(internal.health.markDelivered, { kind: "catalog_stale", active: false });
+    expect((await t.run((ctx) => ctx.db.query("catalogHealthAlerts").first()))?.deliveryPending).toBe(true);
+    await t.mutation(internal.health.markDelivered, { kind: "catalog_stale", active: true });
     expect(await t.mutation(internal.health.recordHealth, { ...staleCheck, now: 200 })).toEqual({
       activated: [],
       resolved: [],

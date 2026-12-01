@@ -270,7 +270,13 @@ README tables are never parsed.
 `convex/crons.ts` starts a complete source audit every day at 03:30 UTC. Each
 source is listed independently, changed SHAs are hydrated, and missing
 repositories require three audit misses before removal. A failed source marks
-the run degraded and leaves its existing public records intact.
+the run degraded and leaves its existing public records intact. A removed
+repository that the Hub lists again is ingested again even at the same SHA.
+
+Only one audit runs at a time. An audit still marked running six hours after
+it started is treated as dead: the next start closes it as degraded and begins
+a new run. Results from a source that finishes after its run was cancelled or
+replaced are discarded.
 
 Freshness is calculated per enabled organization. A source is current for 26
 hours after its latest successful audit. The catalog is `degraded` when some
@@ -321,7 +327,9 @@ update every Hugging Face webhook to the same value.
 The hourly health watchdog records state transitions in `catalogHealthAlerts`.
 Set `CATALOG_ALERT_WEBHOOK_URL` to a Slack- or Discord-compatible incoming
 webhook to receive transition notifications; otherwise transitions are emitted
-to Convex logs.
+to Convex logs. A transition stays pending until its notification is sent, so
+one that fails or is interrupted is sent again by the next hourly check; the
+recorded health state is not changed by a delivery failure.
 
 An accepted webhook is stale after 10 minutes without processing. The catalog
 is globally stale when no monitored source has succeeded in 26 hours. The Convex

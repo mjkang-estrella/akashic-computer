@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { stateDir } from "./config.mjs";
+import { MAX_OUTPUT_CHARS } from "./runner.mjs";
 export function cloudConfig() {
   try {
     return JSON.parse(readFileSync(join(stateDir, "cloud.json"), "utf8"));
@@ -26,9 +27,16 @@ export async function cloudCall(
     signal: AbortSignal.timeout(12000),
     redirect: "error",
   });
-  const data = await r.json();
-  if (!r.ok) {
-    const e = new Error(data.error || `Cloud request failed (${r.status})`);
+  // A proxy or outage can answer with HTML or plain text. The status must survive that,
+  // because a 401 is what tells the relay its credential was revoked.
+  let data;
+  try {
+    data = await r.json();
+  } catch {
+    data = undefined;
+  }
+  if (!r.ok || data === undefined) {
+    const e = new Error(data?.error || `Cloud request failed (${r.status})`);
     e.status = r.status;
     throw e;
   }
@@ -36,7 +44,13 @@ export async function cloudCall(
 }
 export class CloudRelay {
   constructor(store, fleet, runner, config, options = {}) {
-    this.request = options.request || cloudCall;
+    const request = options.request || cloudCall;
+    this.contacted = false;
+    this.request = async (operation, body) => {
+      const result = await request(operation, body);
+      this.contacted = true;
+      return result;
+    };
     this.paired = options.paired || cloudConfig;
     this.failures = 0;
     this.nextAttempt = 0;
@@ -70,6 +84,8 @@ export class CloudRelay {
     )
       return;
     this.busy = true;
+    this.contacted = false;
+    let failed = false;
     try {
       if (Date.now() - this.lastHeartbeat > 15000) {
         const snapshot = await this.fleet.snapshot();
@@ -79,7 +95,9 @@ export class CloudRelay {
           name: h.id === "local-mac" ? "This Mac" : h.id,
           role: h.role || "controller",
           state: h.state || "observed",
-          status: h.status,
+          // Inventory entries without a state have no status either, and the cloud
+          // rejects a heartbeat whose device is missing one.
+          status: h.status || h.state || "unknown",
           ...(h.observedAt ? { observedAt: Date.parse(h.observedAt) } : {}),
           ...(h.hardware ? { hardware: h.hardware } : {}),
           ...(h.memory?.MemTotal
@@ -196,11 +214,15 @@ export class CloudRelay {
       );
       this.runner.wake();
       await this.report(j);
-      this.lastError = null;
     } catch (e) {
+      failed = true;
       this.failures++;
       this.nextAttempt =
         Date.now() + Math.min(30000, 1000 * 2 ** this.failures);
+      // The relay retries quietly, so say why once instead of leaving the site to show
+      // an offline controller with nothing in the log.
+      if (e.message !== this.lastError)
+        console.error(`Cloud relay paused: ${e.message}`);
       this.lastError = e.message;
       if (e.status === 401) {
         for (const j of this.store.data.jobs.filter(
@@ -209,16 +231,27 @@ export class CloudRelay {
           this.runner.cancel(j.id);
       }
     } finally {
+      // Once a pass reaches the cloud without failing, the same error is worth logging again.
+      if (!failed && this.contacted) this.lastError = null;
       this.busy = false;
     }
   }
   async report(j) {
+    // Only a job saved by an older controller can be this large. Its answer cannot be
+    // stored whole, so it must not be presented as a complete one.
+    const oversized = j.output.length > MAX_OUTPUT_CHARS;
     const status =
       j.status === "succeeded"
-        ? "completed"
+        ? oversized
+          ? "failed"
+          : "completed"
         : j.status === "queued"
           ? "running"
           : j.status;
+    const error =
+      oversized && j.status === "succeeded"
+        ? "Answer exceeded the size the account can store. The full text is kept on the controller."
+        : j.error;
     const final = ["completed", "failed", "cancelled", "interrupted"].includes(
       status,
     );
@@ -232,7 +265,7 @@ export class CloudRelay {
       j.rounds,
       j.usage,
       status,
-      j.error,
+      error,
     ]);
     const previous = this.reported.get(j.id);
     const now = Date.now();
@@ -251,15 +284,16 @@ export class CloudRelay {
       jobId: j.cloudJobId,
       leaseId: j.cloudLeaseId,
       sequence,
+      // The cloud rejects larger content, and a rejected report would be retried forever.
       ...(final || !previous || previous.output !== j.output
-        ? { content: j.output }
+        ? { content: j.output.slice(0, MAX_OUTPUT_CHARS) }
         : {}),
       ...(!previous || previous.events !== eventSignature ? { events } : {}),
       rounds: j.rounds,
       promptTokens: j.usage.prompt_tokens,
       completionTokens: j.usage.completion_tokens,
       status,
-      ...(j.error ? { error: j.error } : {}),
+      ...(error ? { error } : {}),
     });
     this.reported.set(j.id, {
       at: now,

@@ -38,10 +38,14 @@ export const recordHealth = internalMutation({
           firstDetectedAt: args.now,
           lastCheckedAt: args.now,
           resolvedAt: check.stale ? undefined : args.now,
+          deliveryPending: check.stale ? true : undefined,
         });
         if (check.stale) activated.push({ kind: check.kind, message: check.message });
         continue;
       }
+      // A transition stays pending until its notification is acknowledged, so one that
+      // was never delivered is reported again for the current state.
+      const undelivered = existing.deliveryPending === true;
       if (check.stale) {
         await ctx.db.patch(existing._id, {
           active: true,
@@ -49,19 +53,36 @@ export const recordHealth = internalMutation({
           firstDetectedAt: existing.active ? existing.firstDetectedAt : args.now,
           lastCheckedAt: args.now,
           resolvedAt: undefined,
+          deliveryPending: !existing.active || undelivered ? true : undefined,
         });
-        if (!existing.active) activated.push({ kind: check.kind, message: check.message });
+        if (!existing.active || undelivered) activated.push({ kind: check.kind, message: check.message });
       } else {
         await ctx.db.patch(existing._id, {
           active: false,
           message: check.message,
           lastCheckedAt: args.now,
           resolvedAt: existing.active ? args.now : existing.resolvedAt,
+          deliveryPending: existing.active || undelivered ? true : undefined,
         });
-        if (existing.active) resolved.push({ kind: check.kind, message: check.message });
+        if (existing.active || undelivered) resolved.push({ kind: check.kind, message: check.message });
       }
     }
     return { activated, resolved };
+  },
+});
+
+export const markDelivered = internalMutation({
+  args: { kind: alertKind, active: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const alert = await ctx.db
+      .query("catalogHealthAlerts")
+      .withIndex("by_kind", (q) => q.eq("kind", args.kind))
+      .first();
+    // An overlapping check may have recorded the opposite transition since this one was
+    // sent; that newer transition still has its own notification to deliver.
+    if (alert && alert.active === args.active) await ctx.db.patch(alert._id, { deliveryPending: undefined });
+    return null;
   },
 });
 
@@ -111,8 +132,21 @@ export const checkCatalogHealth = internalAction({
         },
       ],
     });
-    for (const alert of result.activated) await sendAlert(`[Akashic] ${alert.message}`);
-    for (const alert of result.resolved) await sendAlert(`[Akashic resolved] ${alert.message}`);
+    // Each transition is recorded as pending and acknowledged only once it is sent, so a
+    // failed or interrupted delivery is reported again by the next check. The recorded
+    // health state stays as observed, and one failure does not stop the other alerts.
+    const failures: unknown[] = [];
+    const deliver = async (alert: HealthTransition, text: string, active: boolean) => {
+      try {
+        await sendAlert(text);
+        await ctx.runMutation(internal.health.markDelivered, { kind: alert.kind, active });
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    for (const alert of result.activated) await deliver(alert, `[Akashic] ${alert.message}`, true);
+    for (const alert of result.resolved) await deliver(alert, `[Akashic resolved] ${alert.message}`, false);
+    if (failures.length > 0) throw failures[0];
     return result;
   },
 });

@@ -118,6 +118,36 @@ test("output limit is recorded as a partial failed job, not a complete answer", 
   assert.match(j.error, /output limit/);
   assert.equal(s.messages.at(-1).partial, true);
 });
+test("output accumulated across agent rounds stays within the limit the cloud accepts", async (t) => {
+  const { store } = setup(t);
+  const s = store.createSession("test", "agent");
+  const j = store.enqueue(s.id, "inspect", "request-rounds", 512);
+  let rounds = 0;
+  const runner = new Runner(
+    store,
+    fleet,
+    { endpoint: "http://local/v1" },
+    async () =>
+      rounds++ === 0
+        ? stream([
+            event({ content: "a".repeat(200000) }),
+            event({
+              tool_calls: [
+                { index: 0, id: "call-1", function: { name: "list_models" } },
+              ],
+            }),
+            'data: {"usage":{"prompt_tokens":10,"completion_tokens":20},"choices":[]}\n\n',
+            done,
+          ])
+        : stream([event({ content: "b".repeat(200000) }), done]),
+  );
+  runner.wake();
+  await waitForJob(j);
+  assert.equal(j.status, "failed");
+  assert.match(j.error, /size limit/);
+  assert.equal(j.output.length, 200000);
+  assert.equal(s.messages.at(-1).partial, true);
+});
 test("direct local answer persists without any agent tools", async (t) => {
   const { store } = setup(t);
   const s = store.createSession();

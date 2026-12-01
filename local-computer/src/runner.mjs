@@ -1,4 +1,6 @@
 const terminal = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+// Matches the content limit the cloud enforces on progress reports.
+export const MAX_OUTPUT_CHARS = 300000;
 export const isTerminal = (status) => terminal.has(status);
 
 export async function readCompletion(response, onDelta) {
@@ -51,7 +53,7 @@ export async function readCompletion(response, onDelta) {
       line(buffer.slice(0, pos).replace(/\r$/, ""));
       buffer = buffer.slice(pos + 1);
     }
-    if (buffer.length > 1000000 || text.length > 300000)
+    if (buffer.length > 1000000 || text.length > MAX_OUTPUT_CHARS)
       throw new Error("Local response exceeded size limit");
   }
   buffer += decoder.decode();
@@ -217,6 +219,10 @@ export class Runner {
         );
         const completion = await readCompletion(response, (delta) => {
           if (job.status === "cancelled") return;
+          // The output accumulates across agent rounds, so the per-response limit in
+          // readCompletion does not bound it.
+          if (job.output.length + delta.length > MAX_OUTPUT_CHARS)
+            throw new Error("Local response exceeded size limit");
           job.output += delta;
           if (Date.now() - lastSave > 300) {
             this.store.save();

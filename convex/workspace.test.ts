@@ -107,6 +107,8 @@ describe("account workspace", () => {
     await expect(owner.query(api.workspace.overview, {})).rejects.toThrow(
       /not allowed/,
     );
+    // Rendered on public model pages, so it must not throw for a signed-in visitor.
+    expect(await owner.query(api.workspace.runningDeployment, { repo: "Qwen/model" })).toBeNull();
   });
   it("enrollment requires owner approval and rejects reuse and expiry", async () => {
     const { t, owner, other } = await setup();

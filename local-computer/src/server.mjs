@@ -1,9 +1,10 @@
 import http from "node:http";
 import {
   readFileSync,
+  readdirSync,
   writeFileSync,
-  openSync,
-  closeSync,
+  linkSync,
+  rmSync,
   unlinkSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
@@ -21,18 +22,54 @@ const lock = join(stateDir, "controller.lock");
 try {
   if (process.platform !== "win32") {
     try {
-      const pid = Number(readFileSync(lock, "utf8"));
-      process.kill(pid, 0);
+      let content = readFileSync(lock, "utf8");
+      if (!content.trim()) {
+        // Without hard links a starting controller creates the lock an instant before
+        // writing its PID, and keeps its staging file until it has. A live staging file
+        // therefore means the lock is being taken, not that a crash left it empty.
+        const starting = readdirSync(stateDir).some((name) => {
+          if (!name.startsWith("controller.lock.")) return false;
+          const other = Number(name.slice("controller.lock.".length));
+          if (!Number.isInteger(other) || other <= 0 || other === process.pid)
+            return false;
+          try {
+            process.kill(other, 0);
+            return true;
+          } catch (e) {
+            return e.code === "EPERM";
+          }
+        });
+        if (starting) throw new Error("Controller is already running");
+        content = readFileSync(lock, "utf8");
+      }
+      const pid = Number(content);
+      // A lock left empty by a crash reads as 0, and signalling 0 targets this process's
+      // own group, which always succeeds. Only a real PID can prove another controller.
+      // Anything that is not a PID a process could have was not written by a controller.
+      if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+        process.kill(pid, 0);
+      else throw Object.assign(new Error("Stale lock"), { code: "ESRCH" });
       throw new Error("Controller is already running");
     } catch (e) {
-      if (e.message === "Controller is already running" || e.code === "EPERM")
-        throw e;
-      if (e.code !== "ENOENT") unlinkSync(lock);
+      // Reclaim the lock only when its owner is known to be gone. A lock that could not
+      // be inspected may still be held, so any other error stops startup.
+      if (e.code === "ESRCH") unlinkSync(lock);
+      else if (e.code !== "ENOENT") throw e;
     }
   }
-  const fd = openSync(lock, "wx", 0o600);
-  writeFileSync(fd, String(process.pid));
-  closeSync(fd);
+  // Link a fully written file into place, so the lock never exists without its PID and
+  // a controller starting at the same moment cannot mistake it for a stale one.
+  const pending = `${lock}.${process.pid}`;
+  writeFileSync(pending, String(process.pid), { mode: 0o600 });
+  try {
+    linkSync(pending, lock);
+  } catch (e) {
+    if (e.code === "EEXIST") throw e;
+    // The state directory's filesystem has no hard links; create the lock directly.
+    writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
+  } finally {
+    unlinkSync(pending);
+  }
 } catch (e) {
   console.error(e.message);
   process.exit(1);
@@ -41,9 +78,24 @@ const tokenPath = join(stateDir, "token");
 let token;
 try {
   token = readFileSync(tokenPath, "utf8").trim();
-} catch {
+} catch (e) {
+  // Only a missing file means there is no token yet. Replacing one that merely could
+  // not be read would lock out every client that holds it.
+  if (e.code !== "ENOENT") {
+    console.error(`Cannot read the local access token: ${e.message}`);
+    try {
+      unlinkSync(lock);
+    } catch {}
+    process.exit(1);
+  }
+  token = "";
+}
+// An empty token would compare equal to a request that sends no credential at all.
+if (!token) {
   token = randomBytes(32).toString("hex");
-  writeFileSync(tokenPath, token, { mode: 0o600 });
+  // Replace rather than rewrite: the mode only applies to a newly created file.
+  rmSync(tokenPath, { force: true });
+  writeFileSync(tokenPath, token, { flag: "wx", mode: 0o600 });
 }
 const store = new Store(stateDir);
 const fleet = new Fleet(config);
@@ -53,7 +105,8 @@ const relay = new CloudRelay(store, fleet, runner, config);
 relay.start();
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const equal = (candidate) => {
-  const a = Buffer.from(candidate || "");
+  if (typeof candidate !== "string" || !candidate) return false;
+  const a = Buffer.from(candidate);
   const b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
 };

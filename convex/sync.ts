@@ -76,6 +76,7 @@ const runResultValue = v.union(v.null(), v.object({
 const sourceRepoResultValue = v.union(v.null(), v.object({
   repoId: v.string(),
   repoName: v.string(),
+  status: v.union(v.literal("published"), v.literal("skipped"), v.literal("missing"), v.literal("failed")),
   headSha: v.optional(v.string()),
   weightManifestHash: v.optional(v.string()),
   weightsLastModifiedAt: v.optional(v.number()),
@@ -172,6 +173,7 @@ export const sourceRepoByName = internalQuery({
     return repo ? {
       repoId: repo.repoId,
       repoName: repo.repoName,
+      status: repo.status,
       headSha: repo.headSha,
       weightManifestHash: repo.weightManifestHash,
       weightsLastModifiedAt: repo.weightsLastModifiedAt,
@@ -190,6 +192,7 @@ export const sourceRepoById = internalQuery({
     return repo ? {
       repoId: repo.repoId,
       repoName: repo.repoName,
+      status: repo.status,
       headSha: repo.headSha,
       weightManifestHash: repo.weightManifestHash,
       weightsLastModifiedAt: repo.weightsLastModifiedAt,
@@ -446,6 +449,13 @@ export const applyRepoResult = internalMutation({
       .withIndex("by_owner", (q) => q.eq("owner", args.sourceOwner))
       .first();
     if (!source) throw new Error(`Unmonitored source ${args.sourceOwner}`);
+    const run = await ctx.db.get(args.runId);
+    if (!run) throw new Error("Sync run was deleted");
+    // A cancelled or replaced audit may still deliver a snapshot fetched before a newer
+    // run or webhook published the repository, so its late results are dropped.
+    if (run.kind === "audit" && run.status !== "running") {
+      return { status: "skipped" as const, reason: "audit run is no longer active" };
+    }
     const classification = args.classification as IngestionClassification;
     const repo = classification.status === "publishable" ? classification.parsed.repo : classification.repo;
     const priorById = await ctx.db
@@ -485,8 +495,6 @@ export const applyRepoResult = internalMutation({
       await ctx.db.patch(sourceRepoId, { skipReason: undefined });
     }
 
-    const run = await ctx.db.get(args.runId);
-    if (!run) throw new Error("Sync run was deleted");
     if (classification.status === "skipped") {
       if (run.kind !== "audit") {
         await ctx.db.patch(args.runId, {
@@ -894,7 +902,8 @@ export const removeRepository = internalMutation({
     if (args.eventId) await ctx.db.patch(args.eventId, { status: "processed", processedAt: args.now, nextRetryAt: undefined });
     if (args.runId) {
       const run = await ctx.db.get(args.runId);
-      if (run) await ctx.db.patch(args.runId, { changed: run.changed + 1 });
+      // The first two misses change nothing public, so they are not counted as changes.
+      if (run && missingCount >= 3) await ctx.db.patch(args.runId, { changed: run.changed + 1 });
     }
     return { removed: missingCount >= 3 };
   },
@@ -934,6 +943,7 @@ export const processWebhook = internalAction({
       if (
         !event.scope.startsWith("repo.config") &&
         prior?.headSha &&
+        prior.status !== "missing" &&
         prior.headSha === normalized.sha &&
         prior.repoName === normalized.id &&
         prior.weightManifestHash &&
@@ -1028,6 +1038,10 @@ export const recoverStalledWebhooks = internalMutation({
   },
 });
 
+// Far longer than a healthy audit takes. A slow audit that is still alive past this is
+// stopped safely: its next source sees that the run is no longer running.
+const STALE_AUDIT_MS = 6 * 60 * 60 * 1000;
+
 export const startDailyAudit = internalMutation({
   args: { paceMs: v.optional(v.number()) },
   returns: v.object({ scheduled: v.boolean(), runId: v.id("syncRuns") }),
@@ -1036,12 +1050,21 @@ export const startDailyAudit = internalMutation({
       .query("syncRuns")
       .withIndex("by_status_and_kind", (q) => q.eq("status", "running").eq("kind", "audit"))
       .first();
-    if (runningAudit) return { scheduled: false, runId: runningAudit._id };
+    const now = Date.now();
+    if (runningAudit) {
+      if (now - runningAudit.startedAt < STALE_AUDIT_MS) return { scheduled: false, runId: runningAudit._id };
+      // Nothing retries an audit action that timed out or died with the platform, so a
+      // run this old will never finish. Close it rather than block every later audit.
+      await ctx.db.patch(runningAudit._id, {
+        status: "degraded",
+        completedAt: now,
+        message: "Audit stopped making progress and was replaced by a new run",
+      });
+    }
     const sources = (await ctx.db
       .query("monitoredSources")
       .withIndex("by_enabled", (q) => q.eq("enabled", true))
       .take(100)).sort((left, right) => left.owner.localeCompare(right.owner));
-    const now = Date.now();
     const paceMs = Math.max(5_000, Math.min(args.paceMs ?? 30_000, 60_000));
     const runId = await ctx.db.insert("syncRuns", {
       kind: "audit",
@@ -1101,7 +1124,7 @@ export const recordAuditRetry = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
-    if (!run) return null;
+    if (!run || run.status !== "running") return null;
     await ctx.db.patch(args.runId, { retries: run.retries + 1, message: args.message });
     const sourceByKey = await ctx.db
       .query("monitoredSources")
@@ -1127,6 +1150,8 @@ export const markAuditMissing = internalMutation({
   args: { owner: v.string(), seen: v.array(v.string()), runId: v.id("syncRuns"), now: v.number() },
   returns: v.null(),
   handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (run?.status !== "running") return null;
     const seen = new Set(args.seen);
     const repos = await ctx.db
       .query("sourceRepositories")
@@ -1135,7 +1160,7 @@ export const markAuditMissing = internalMutation({
     for (const repo of repos) {
       if (seen.has(repo.repoName)) {
         if (repo.missingCount !== 0) await ctx.db.patch(repo._id, { missingCount: 0, lastSeenAt: args.now });
-      } else {
+      } else if (repo.status !== "missing") {
         await ctx.scheduler.runAfter(0, internal.sync.removeRepository, {
           repoName: repo.repoName,
           explicit: false,
@@ -1176,7 +1201,8 @@ export const finishAuditSource = internalMutation({
       .query("monitoredSources")
       .withIndex("by_owner", (q) => q.eq("owner", args.owner))
       .first();
-    if (!run || !source) return null;
+    // A source that finishes after its run was cancelled or replaced must not reopen it.
+    if (!run || run.status !== "running" || !source) return null;
     await ctx.db.patch(source._id, {
       lastAuditAt: args.now,
       lastSuccessAt: args.success ? args.now : source.lastSuccessAt,
@@ -1271,8 +1297,8 @@ export const auditSource = internalAction({
         );
         const changedRepos = batch.filter((repo, index) => {
           const prior = previous[index];
-          if (prior?.headSha !== repo.sha) return true;
-          return false;
+          // A removed repository that returns at the same commit still needs its artifacts restored.
+          return prior?.headSha !== repo.sha || prior?.status === "missing";
         });
         const hydrated: Array<{ repo: (typeof changedRepos)[number]; data: unknown }> = [];
         for (const repo of changedRepos) {
@@ -1293,8 +1319,9 @@ export const auditSource = internalAction({
             );
             const outcome = await ctx.runMutation(internal.sync.applyRepoResult, {
               classification,
+              // No repoKey: the listing only carries the repository name, and passing it
+              // would overwrite the stable Hub ID that webhooks and renames look up.
               sourceOwner: args.owner,
-              repoKey: result.repo.id,
               runId: args.runId,
               now: Date.now(),
             });
