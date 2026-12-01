@@ -4,7 +4,7 @@ import { logIoMetrics } from "./ioMetrics";
 import { consumeAccountLimit, accountIsAdmin } from "./accountPolicy";
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
-import { ownedConversation, requireOwner, terminal } from "./workspaceAccess";
+import { allowedOwner, ownedConversation, requireOwner, terminal } from "./workspaceAccess";
 
 export const identity = query({
   args: {},
@@ -21,7 +21,10 @@ export const runningDeployment = query({
   args: { repo: v.string() },
   returns: v.union(v.null(), v.object({ id: v.id("deployments"), model: v.string(), lastSeenAt: v.number() })),
   handler: async (ctx, { repo }) => {
-    const ownerId = await requireOwner(ctx);
+    // Public model pages render this for every signed-in visitor, so an account that is
+    // no longer allowed gets no link rather than an error thrown into the page.
+    const ownerId = await allowedOwner(ctx);
+    if (!ownerId) return null;
     const ds = await ctx.db
       .query("deployments")
       .withIndex("by_owner", (q) => q.eq("ownerId", ownerId))

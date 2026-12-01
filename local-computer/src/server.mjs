@@ -22,7 +22,10 @@ try {
   if (process.platform !== "win32") {
     try {
       const pid = Number(readFileSync(lock, "utf8"));
-      process.kill(pid, 0);
+      // A lock left empty by a crash reads as 0, and signalling 0 targets this process's
+      // own group, which always succeeds. Only a real PID can prove another controller.
+      if (Number.isInteger(pid) && pid > 0) process.kill(pid, 0);
+      else throw Object.assign(new Error("Stale lock"), { code: "ESRCH" });
       throw new Error("Controller is already running");
     } catch (e) {
       if (e.message === "Controller is already running" || e.code === "EPERM")
@@ -42,6 +45,10 @@ let token;
 try {
   token = readFileSync(tokenPath, "utf8").trim();
 } catch {
+  token = "";
+}
+// An empty token would compare equal to a request that sends no credential at all.
+if (!token) {
   token = randomBytes(32).toString("hex");
   writeFileSync(tokenPath, token, { mode: 0o600 });
 }
@@ -53,7 +60,8 @@ const relay = new CloudRelay(store, fleet, runner, config);
 relay.start();
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const equal = (candidate) => {
-  const a = Buffer.from(candidate || "");
+  if (typeof candidate !== "string" || !candidate) return false;
+  const a = Buffer.from(candidate);
   const b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
 };

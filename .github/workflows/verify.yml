@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     # Playwright 1.58 cannot install browsers on Ubuntu 26.04, which ubuntu-latest now selects.

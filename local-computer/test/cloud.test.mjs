@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.mjs";
-import { CloudRelay } from "../src/cloud.mjs";
+import { CloudRelay, cloudCall } from "../src/cloud.mjs";
 function setup(t, request) {
   const dir = mkdtempSync(join(tmpdir(), "akashic-cloud-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -189,4 +189,44 @@ test("a failed progress report does not acknowledge output", async (t) => {
   await relay.report(job);
   assert.equal(calls[1].args.content, "full output");
   assert.ok(calls[1].args.sequence > calls[0].args.sequence);
+});
+
+test("a host without a state still reports a status the cloud accepts", async (t) => {
+  const calls = [];
+  const { relay, runner } = setup(t, async (op, args) => {
+    calls.push({ op, args });
+    return { connectorId: "connector" };
+  });
+  runner.active = { id: "local" };
+  relay.fleet.snapshot = async () => ({
+    hosts: [{ id: "spare", observedAt: null }],
+  });
+  relay.lastHeartbeat = 0;
+  await relay.tick();
+  assert.equal(calls[0].args.devices[0].status, "unknown");
+});
+
+test("an oversized output is trimmed so its report cannot be rejected forever", async (t) => {
+  const calls = [];
+  const { relay, store } = setup(t, async (op, args) => {
+    calls.push({ op, args });
+    return { status: args.status };
+  });
+  const job = store.enqueue(store.createSession().id, "hi", "oversized", 512,
+    { cloudJobId: "job", cloudLeaseId: "lease" });
+  job.status = "failed";
+  job.output = "x".repeat(300001);
+  await relay.report(job);
+  assert.equal(calls[0].args.content.length, 300000);
+  assert.equal(job.cloudCompleted, true);
+});
+
+test("a non-JSON error response keeps its HTTP status", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response("<html>Unauthorized</html>", { status: 401 }),
+  );
+  await assert.rejects(
+    cloudCall("heartbeat", {}, { site: "https://example.invalid", token: "t" }),
+    (e) => e.status === 401 && /401/.test(e.message),
+  );
 });

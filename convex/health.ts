@@ -65,6 +65,19 @@ export const recordHealth = internalMutation({
   },
 });
 
+export const revertTransition = internalMutation({
+  args: { kind: alertKind, active: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const alert = await ctx.db
+      .query("catalogHealthAlerts")
+      .withIndex("by_kind", (q) => q.eq("kind", args.kind))
+      .first();
+    if (alert) await ctx.db.patch(alert._id, { active: args.active });
+    return null;
+  },
+});
+
 async function sendAlert(message: string): Promise<void> {
   const target = process.env.CATALOG_ALERT_WEBHOOK_URL;
   if (!target) {
@@ -111,8 +124,21 @@ export const checkCatalogHealth = internalAction({
         },
       ],
     });
-    for (const alert of result.activated) await sendAlert(`[Akashic] ${alert.message}`);
-    for (const alert of result.resolved) await sendAlert(`[Akashic resolved] ${alert.message}`);
+    // The transitions are already recorded, so a delivery that fails here would never be
+    // retried. Undo that one transition so the next check reports it again, and still
+    // attempt the others.
+    const failures: unknown[] = [];
+    const deliver = async (alert: HealthTransition, text: string, wasActive: boolean) => {
+      try {
+        await sendAlert(text);
+      } catch (error) {
+        failures.push(error);
+        await ctx.runMutation(internal.health.revertTransition, { kind: alert.kind, active: wasActive });
+      }
+    };
+    for (const alert of result.activated) await deliver(alert, `[Akashic] ${alert.message}`, false);
+    for (const alert of result.resolved) await deliver(alert, `[Akashic resolved] ${alert.message}`, true);
+    if (failures.length > 0) throw failures[0];
     return result;
   },
 });

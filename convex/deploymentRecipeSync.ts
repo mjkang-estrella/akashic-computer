@@ -51,6 +51,7 @@ type SyncState = {
   status: "running" | "success" | "failed";
   sourceRevision?: string;
   lastSuccessAt?: number;
+  recipeCount: number;
 } | null;
 
 function clean<T>(value: T): T {
@@ -122,6 +123,7 @@ export const getSyncState = internalQuery({
     status: v.union(v.literal("running"), v.literal("success"), v.literal("failed")),
     sourceRevision: v.optional(v.string()),
     lastSuccessAt: v.optional(v.number()),
+    recipeCount: v.number(),
   })),
   handler: async (ctx, args) => {
     const state = await ctx.db
@@ -129,7 +131,12 @@ export const getSyncState = internalQuery({
       .withIndex("by_provider", (q) => q.eq("provider", args.provider))
       .unique();
     return state
-      ? { status: state.status, sourceRevision: state.sourceRevision, lastSuccessAt: state.lastSuccessAt }
+      ? {
+          status: state.status,
+          sourceRevision: state.sourceRevision,
+          lastSuccessAt: state.lastSuccessAt,
+          recipeCount: state.recipeIds.length,
+        }
       : null;
   },
 });
@@ -474,7 +481,13 @@ async function syncProvider(
     if (!force && state?.status === "success" && state.sourceRevision === sourceRevision) {
       return { status: "unchanged", sourceRevision, recipes: 0, inserted: 0, updated: 0, removed: 0, matchedEntries: 0, changedEntries: 0 };
     }
-    return await completeSync(ctx, provider, sourceRevision, state, await loader(sourceRevision));
+    const recipes = await loader(sourceRevision);
+    // An index that parses to nothing after a populated sync means upstream moved or broke
+    // it. Finalizing would withdraw every recipe and record the revision as synchronized.
+    if (!force && recipes.length === 0 && (state?.recipeCount ?? 0) > 0) {
+      throw new Error(`${provider} recipe source returned no recipes; keeping the ${state?.recipeCount} already published`);
+    }
+    return await completeSync(ctx, provider, sourceRevision, state, recipes);
   } catch (error) {
     await ctx.runMutation(internal.deploymentRecipeSync.failSync, {
       provider,
