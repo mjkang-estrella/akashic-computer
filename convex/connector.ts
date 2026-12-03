@@ -30,27 +30,42 @@ async function ensureConnectorSignal(
  * Lightweight reactive wake signal for a paired local controller.
  * Reads only the immutable `connectorSignals` mapping and `workspaceJobs`
  * status index — never `connectors` — so heartbeats do not re-trigger this query.
+ * Returns a compact revision fingerprint (`""` when idle, or active job IDs by
+ * state) so queued follow-up jobs and `running -> cancelling` transitions always
+ * emit a fresh update even when a prior job was already active.
  */
 export const workSignal = query({
   args: { signalHash: v.string() },
-  returns: v.boolean(),
+  returns: v.string(),
   handler: async (ctx, { signalHash }) => {
-    if (!SIGNAL_HASH_RE.test(signalHash)) return false;
+    if (!SIGNAL_HASH_RE.test(signalHash)) return "";
     const signal = await ctx.db
       .query("connectorSignals")
       .withIndex("by_signal_hash", (q) => q.eq("signalHash", signalHash))
       .unique();
-    if (!signal) return false;
-    for (const status of ["queued", "running", "cancelling"] as const) {
-      const job = await ctx.db
+    if (!signal) return "";
+    const [queued, running, cancelling] = await Promise.all([
+      ctx.db
         .query("workspaceJobs")
         .withIndex("by_connector_status", (q) =>
-          q.eq("connectorId", signal.connectorId).eq("status", status),
+          q.eq("connectorId", signal.connectorId).eq("status", "queued"),
         )
-        .first();
-      if (job) return true;
-    }
-    return false;
+        .first(),
+      ctx.db
+        .query("workspaceJobs")
+        .withIndex("by_connector_status", (q) =>
+          q.eq("connectorId", signal.connectorId).eq("status", "running"),
+        )
+        .first(),
+      ctx.db
+        .query("workspaceJobs")
+        .withIndex("by_connector_status", (q) =>
+          q.eq("connectorId", signal.connectorId).eq("status", "cancelling"),
+        )
+        .first(),
+    ]);
+    if (!queued && !running && !cancelling) return "";
+    return `${queued?._id ?? ""}|${running?._id ?? ""}|${cancelling?._id ?? ""}`;
   },
 });
 

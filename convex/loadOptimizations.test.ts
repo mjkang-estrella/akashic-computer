@@ -28,8 +28,8 @@ describe("Convex load optimizations", () => {
         return { userId, connectorId };
       });
 
-      // Before first poll registers signalHash, workSignal is false.
-      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe(false);
+      // Before first poll registers signalHash, workSignal is empty.
+      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe("");
 
       // Single poll registers signalHash, updates inventory, and checks for work in one mutation.
       const firstPoll = await t.mutation(internal.connector.poll, {
@@ -43,7 +43,7 @@ describe("Convex load optimizations", () => {
       });
       expect(firstPoll.connectorId).toBe(connectorId);
       expect(firstPoll.claim).toBeNull();
-      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe(false);
+      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe("");
 
       // Batched onlineDeployments returns all online artifact repos in one query.
       const asOwner = t.withIdentity({ subject: `${userId}|s1` });
@@ -51,18 +51,19 @@ describe("Convex load optimizations", () => {
       expect(online).toHaveLength(1);
       expect(online[0].repo).toBe("Qwen/Qwen3-8B");
 
-      // Submitting a job flips workSignal to true immediately.
+      // Submitting a job produces a non-empty workSignal fingerprint immediately.
       const conversationId = await asOwner.mutation(api.workspace.createConversation, {
         deploymentId: online[0].id,
         mode: "chat",
       });
-      await asOwner.mutation(api.workspace.submitJob, {
+      const jobId = await asOwner.mutation(api.workspace.submitJob, {
         conversationId,
         text: "hello",
         key: "job-key-0001",
         maxTokens: 512,
       });
-      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe(true);
+      const queuedSignal = await t.query(api.connector.workSignal, { signalHash: SIGNAL_A });
+      expect(queuedSignal).toBe(`${jobId}||`);
 
       // Bundled client-read returns overview + sessions + session in one call.
       const bundle = await t.query(internal.connectorClient.read, {
@@ -76,17 +77,24 @@ describe("Convex load optimizations", () => {
         session: { conversation: { _id: conversationId } },
       });
 
-      // Combined poll claims the queued job in one call.
+      // Combined poll claims the queued job in one call and advances the signal fingerprint.
       const secondPoll = await t.mutation(internal.connector.poll, {
         credentialHash: HASH_A,
         canClaim: true,
         leaseId: "lease-2",
       });
       expect(secondPoll.claim?.job.prompt).toBe("hello");
+      const runningSignal = await t.query(api.connector.workSignal, { signalHash: SIGNAL_A });
+      expect(runningSignal).toBe(`|${jobId}|`);
+      expect(runningSignal).not.toBe(queuedSignal);
 
-      // Revoking the connector removes its signal row so workSignal returns false immediately.
+      // Cancelling the running job emits a distinct fingerprint so the relay wakes immediately.
+      await asOwner.mutation(api.workspace.cancelJob, { id: jobId });
+      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe(`||${jobId}`);
+
+      // Revoking the connector removes its signal row so workSignal returns "" immediately.
       await asOwner.mutation(api.workspace.revokeConnector, { id: connectorId });
-      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe(false);
+      expect(await t.query(api.connector.workSignal, { signalHash: SIGNAL_A })).toBe("");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -240,7 +248,12 @@ describe("Convex load optimizations", () => {
       });
     });
 
-    // Unchanged recipe sync hits fast path and keeps prior matchedEntries without rewriting catalog.
+    // beginSync must preserve matchedEntries so unchanged finalizeSync does not zero it.
+    await t.mutation(internal.deploymentRecipeSync.beginSync, {
+      provider: "sglang",
+      sourceRevision: "rev-2",
+      now: 200,
+    });
     const unchanged = await t.mutation(internal.deploymentRecipeSync.finalizeSync, {
       provider: "sglang",
       sourceRevision: "rev-2",

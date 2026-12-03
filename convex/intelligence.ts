@@ -129,7 +129,9 @@ export const listRecentChanges = query({
         // Read compact catalogSummaries (~1 KB) instead of full catalogEntries (20–50 KB);
         // fall back to catalogEntries only before summary backfill completes.
         const summary = await ctx.db.query("catalogSummaries").withIndex("by_slug", q => q.eq("slug", change.modelSlug)).unique();
-        category = summary?.payload.category ?? (await ctx.db.query("catalogEntries").withIndex("by_slug", q => q.eq("slug", change.modelSlug)).unique())?.payload.category;
+        category = summary
+          ? summary.payload.category
+          : (await ctx.db.query("catalogEntries").withIndex("by_slug", q => q.eq("slug", change.modelSlug)).unique())?.payload.category;
         categoryBySlug.set(change.modelSlug, category);
       }
       if (isFocusedModel(change.modelName, category)) focused.push(change);

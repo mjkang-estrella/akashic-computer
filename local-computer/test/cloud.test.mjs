@@ -195,7 +195,7 @@ test("WebSocket work signal skips idle claim polling and wakes immediately on qu
   assert.equal(calls.length, 0);
 
   // Incoming work signal wakes the relay immediately, claims in one poll, and reports progress.
-  triggerSignal();
+  triggerSignal("cloud-job||");
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(calls.length, 2);
   assert.equal(calls[0].op, "poll");
@@ -206,6 +206,58 @@ test("WebSocket work signal skips idle claim polling and wakes immediately on qu
   relay.stop();
   assert.equal(closed, true);
   assert.equal(typeof triggerConnected, "function");
+});
+
+test("in-flight work signal during poll is preserved and 401 suppresses WebSocket reconnect loop", async (t) => {
+  let subscribeCount = 0;
+  let triggerSignal = null;
+  let resolveFirstPoll = null;
+  let pollCount = 0;
+  const { relay } = setup(
+    t,
+    async (op) => {
+      if (op === "poll") {
+        pollCount++;
+        if (pollCount === 1) {
+          return await new Promise((resolve) => {
+            resolveFirstPoll = () => resolve({ connectorId: "connector", claim: null });
+          });
+        }
+        const e = new Error("revoked");
+        e.status = 401;
+        throw e;
+      }
+      return { status: "running" };
+    },
+    {
+      paired: () => ({
+        site: "https://example.convex.site",
+        token: "c".repeat(64),
+        connectorId: "connector",
+      }),
+      subscribeWorkSignal: ({ onSignal }) => {
+        subscribeCount++;
+        triggerSignal = onSignal;
+        return () => {};
+      },
+    },
+  );
+  relay.ensureSignalSubscription();
+  relay.signalConnected = true;
+  relay.workSignaled = true;
+  const firstTick = relay.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  // Signal arrives while poll #1 is still in flight; it must trigger poll #2 after #1 resolves.
+  triggerSignal("job-2||");
+  resolveFirstPoll();
+  await firstTick;
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(pollCount, 2);
+  assert.equal(subscribeCount, 1);
+  // After HTTP 401 on poll #2, subsequent ticks must not reopen the WebSocket for the same revoked credential.
+  relay.nextAttempt = 0;
+  await relay.tick();
+  assert.equal(subscribeCount, 1);
 });
 
 test("heartbeat and claim combine into one poll call when both are due", async (t) => {

@@ -40,32 +40,35 @@ function defaultSubscribeWorkSignal({ cloudUrl, signalHash, onSignal, onConnecte
     webSocketConstructor: globalThis.WebSocket,
     unsavedChangesWarning: false,
   });
-  let connected = false;
+  let wsConnected = false;
+  let queryErrored = false;
+  let lastReported = false;
+  const reportConnected = () => {
+    const effective = wsConnected && !queryErrored;
+    if (effective !== lastReported) {
+      lastReported = effective;
+      onConnectedChange(effective);
+    }
+  };
   const unsubscribeConnection =
     typeof client.subscribeToConnectionState === "function"
       ? client.subscribeToConnectionState((state) => {
-          const next = Boolean(state?.isWebSocketConnected);
-          if (next !== connected) {
-            connected = next;
-            onConnectedChange(next);
-          }
+          wsConnected = Boolean(state?.isWebSocketConnected);
+          reportConnected();
         })
       : null;
   const unsubscribe = client.onUpdate(
     WORK_SIGNAL_REF,
     { signalHash },
-    (hasWork) => {
-      if (!connected) {
-        connected = true;
-        onConnectedChange(true);
-      }
-      if (hasWork) onSignal();
+    (signal) => {
+      wsConnected = true;
+      queryErrored = false;
+      reportConnected();
+      if (signal) onSignal(signal);
     },
     () => {
-      if (connected) {
-        connected = false;
-        onConnectedChange(false);
-      }
+      queryErrored = true;
+      reportConnected();
     },
   );
   return () => {
@@ -144,8 +147,11 @@ export class CloudRelay {
     this.reported = new Map();
     this.signalConnected = false;
     this.signalKey = null;
+    this.revokedSignalKey = null;
     this.signalClose = null;
     this.workSignaled = false;
+    this.cancelSignaled = false;
+    this.pendingWake = false;
   }
   start() {
     this.ensureSignalSubscription();
@@ -188,15 +194,22 @@ export class CloudRelay {
     }
     const signalHash = workSignalHash(pairing.token);
     const key = `${cloudUrl}:${signalHash}`;
+    // Do not reopen a WebSocket loop for a credential that just received HTTP 401.
+    if (this.revokedSignalKey === key) return;
     if (this.signalKey === key && this.signalClose) return;
     this.closeSignalSubscription();
     this.signalKey = key;
     this.signalClose = this.subscribeWorkSignal({
       cloudUrl,
       signalHash,
-      onSignal: () => {
+      onSignal: (signal) => {
+        if (typeof signal === "string") {
+          const [, , cancelling] = signal.split("|");
+          if (cancelling) this.cancelSignaled = true;
+        }
         this.workSignaled = true;
-        if (!this.stopped) void this.tick();
+        if (this.busy) this.pendingWake = true;
+        else if (!this.stopped) void this.tick();
       },
       onConnectedChange: (connected) => {
         this.signalConnected = connected;
@@ -220,6 +233,7 @@ export class CloudRelay {
     this.busy = true;
     this.contacted = false;
     let failed = false;
+    let attemptedClaim = false;
     try {
       const pairing = this.paired();
       const samePairing = (j) =>
@@ -301,17 +315,20 @@ export class CloudRelay {
           }
         }
         if (claimDue) {
+          // Clear BEFORE the async poll so any signal arriving in-flight is preserved.
+          this.workSignaled = false;
+          attemptedClaim = true;
           pollBody.canClaim = true;
           pollBody.leaseId = randomUUID();
         }
         const response = await this.request("poll", pollBody);
+        this.revokedSignalKey = null;
         if (heartbeatDue) {
           this.inventorySignature = nextInventorySignature;
           this.lastHeartbeat = Date.now();
         }
         if (claimDue) {
           this.lastClaim = Date.now();
-          this.workSignaled = false;
           claim = response?.claim ?? null;
         }
         this.failures = 0;
@@ -319,7 +336,9 @@ export class CloudRelay {
       }
 
       if (unsynced) {
-        await this.report(unsynced);
+        const forceCancelCheck = this.cancelSignaled;
+        this.cancelSignaled = false;
+        await this.report(unsynced, { force: forceCancelCheck });
         return;
       }
       if (!claim) return;
@@ -376,6 +395,7 @@ export class CloudRelay {
       await this.report(j);
     } catch (e) {
       failed = true;
+      if (attemptedClaim) this.workSignaled = true;
       this.failures++;
       this.nextAttempt =
         Date.now() + Math.min(30000, 1000 * 2 ** this.failures);
@@ -385,6 +405,7 @@ export class CloudRelay {
         console.error(`Cloud relay paused: ${e.message}`);
       this.lastError = e.message;
       if (e.status === 401) {
+        this.revokedSignalKey = this.signalKey;
         this.closeSignalSubscription();
         for (const j of this.store.data.jobs.filter(
           (j) => j.cloudJobId && ["running", "queued"].includes(j.status),
@@ -395,9 +416,13 @@ export class CloudRelay {
       // Once a pass reaches the cloud without failing, the same error is worth logging again.
       if (!failed && this.contacted) this.lastError = null;
       this.busy = false;
+      if (this.pendingWake && !failed && !this.stopped) {
+        this.pendingWake = false;
+        queueMicrotask(() => void this.tick());
+      }
     }
   }
-  async report(j) {
+  async report(j, { force = false } = {}) {
     // Only a job saved by an older controller can be this large. Its answer cannot be
     // stored whole, so it must not be presented as a complete one.
     const oversized = j.output.length > MAX_OUTPUT_CHARS;
@@ -434,6 +459,7 @@ export class CloudRelay {
     // at 15 seconds (well under the 45s lease) when inference has not produced new text.
     if (
       !final &&
+      !force &&
       previous &&
       now - previous.at <
         (signature === previous.signature
@@ -475,6 +501,8 @@ export class CloudRelay {
       this.reported.delete(j.id);
       j.cloudCompleted = true;
       this.store.save();
+      // Immediately check whether another queued job was waiting for this runner slot.
+      if (this.signalConnected) this.workSignaled = true;
     }
   }
 }

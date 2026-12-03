@@ -71,20 +71,29 @@ let catalogInflight: Promise<CachedCatalogPayload | null> | null = null;
 const entryCache = new Map<string, PublishedCatalogEntry | null>();
 const entryInflight = new Map<string, Promise<PublishedCatalogEntry | null | undefined>>();
 
+const RETRY_DELAYS_MS = [1_000, 3_000, 6_000];
+
 export function fetchCachedCatalog(): Promise<CachedCatalogPayload | null> {
   if (catalogCache) return Promise.resolve(catalogCache);
   if (catalogInflight) return catalogInflight;
-  catalogInflight = fetch("/api/catalog")
-    .then(async (response) => {
-      if (!response.ok) return null;
-      const payload = (await response.json()) as CachedCatalogPayload;
-      catalogCache = payload;
-      return payload;
-    })
-    .catch(() => null)
-    .finally(() => {
-      catalogInflight = null;
-    });
+  catalogInflight = (async () => {
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const response = await fetch("/api/catalog");
+        if (response.ok) {
+          const payload = (await response.json()) as CachedCatalogPayload;
+          catalogCache = payload;
+          return payload;
+        }
+      } catch {}
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+      }
+    }
+    return null;
+  })().finally(() => {
+    catalogInflight = null;
+  });
   return catalogInflight;
 }
 
@@ -94,22 +103,29 @@ export function fetchCachedCatalogEntry(
   if (entryCache.has(slug)) return Promise.resolve(entryCache.get(slug) ?? null);
   const inflight = entryInflight.get(slug);
   if (inflight) return inflight;
-  const promise = fetch(`/api/catalog/${encodeURIComponent(slug)}`)
-    .then(async (response) => {
-      if (response.status === 404) {
-        entryCache.set(slug, null);
-        return null;
+  const promise = (async () => {
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const response = await fetch(`/api/catalog/${encodeURIComponent(slug)}`);
+        if (response.status === 404) {
+          entryCache.set(slug, null);
+          return null;
+        }
+        if (response.ok) {
+          const body = (await response.json()) as { entry?: PublishedCatalogEntry | null };
+          const entry = body.entry ?? null;
+          entryCache.set(slug, entry);
+          return entry;
+        }
+      } catch {}
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
       }
-      if (!response.ok) return undefined;
-      const body = (await response.json()) as { entry?: PublishedCatalogEntry | null };
-      const entry = body.entry ?? null;
-      entryCache.set(slug, entry);
-      return entry;
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      entryInflight.delete(slug);
-    });
+    }
+    return undefined;
+  })().finally(() => {
+    entryInflight.delete(slug);
+  });
   entryInflight.set(slug, promise);
   return promise;
 }

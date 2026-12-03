@@ -227,27 +227,46 @@ function LocalApp() {
   // Poll rapidly only while a job is actively running or in local mode; slow down
   // when an account session is idle and pause while the tab is hidden.
   const pollIntervalMs = account && !hasActiveJob ? 30_000 : 2_000;
+  const pollIntervalRef = useRef(pollIntervalMs);
+  useEffect(() => {
+    pollIntervalRef.current = pollIntervalMs;
+  }, [pollIntervalMs]);
   useEffect(() => {
     let pending = false;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (cancelled) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void run(), pollIntervalRef.current);
+    };
     const run = async () => {
-      if (pending || document.hidden) return;
+      if (cancelled) return;
+      if (pending || document.hidden) {
+        schedule();
+        return;
+      }
       pending = true;
-      await refresh();
-      pending = false;
+      try {
+        await refresh();
+      } finally {
+        pending = false;
+        schedule();
+      }
     };
     const onVisible = () => {
       if (!document.hidden) void run();
     };
     void run();
-    const timer = setInterval(() => void run(), pollIntervalMs);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
     return () => {
-      clearInterval(timer);
+      cancelled = true;
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [refresh, pollIntervalMs]);
+  }, [refresh]);
   if (login)
     return (
       <main className="local-login">

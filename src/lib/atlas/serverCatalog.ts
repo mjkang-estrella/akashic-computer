@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { unstable_cache } from "next/cache";
 import { CATALOG_CHANGES_TAG, CATALOG_LIST_TAG, CATALOG_TAG, catalogModelTag, isValidCatalogSlug } from "./cacheTags";
 import type { PublishedCatalogEntry, PublishedCatalogSummary } from "./published";
 import type { MaterialChange } from "./types";
@@ -38,7 +39,11 @@ function convexUrl(): string | null {
   }
 }
 
-/** Undefined means the catalog is unavailable; callers fall back cleanly. */
+/**
+ * Queries Convex over HTTP and caches only confirmed `status === "success"` responses via
+ * `unstable_cache` (throwing on HTTP/Convex errors so Next.js never caches a failure).
+ * Undefined means the catalog is unavailable; callers fall back cleanly.
+ */
 async function publicQuery<T>(
   path: string,
   args: Record<string, unknown>,
@@ -47,17 +52,25 @@ async function publicQuery<T>(
 ): Promise<T | undefined> {
   const url = convexUrl();
   if (!url) return undefined;
+  const bodyKey = JSON.stringify({ path, args });
+  const loader = unstable_cache(
+    async (): Promise<T> => {
+      const response = await fetch(`${url}/api/query`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, args, format: "json" }),
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error(`Convex query ${path} returned ${response.status}`);
+      const body = (await response.json()) as { status?: string; value?: T };
+      if (body.status !== "success") throw new Error(`Convex query ${path} failed`);
+      return body.value as T;
+    },
+    ["convex-public-query", url, bodyKey],
+    { revalidate, tags: [CATALOG_TAG, ...tags] },
+  );
   try {
-    const response = await fetch(`${url}/api/query`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, args, format: "json" }),
-      cache: "force-cache",
-      next: { revalidate, tags: [CATALOG_TAG, ...tags] },
-    });
-    if (!response.ok) return undefined;
-    const body = (await response.json()) as { status?: string; value?: T };
-    return body.status === "success" ? (body.value as T) : undefined;
+    return await loader();
   } catch {
     return undefined;
   }
@@ -87,15 +100,19 @@ export const getRecentChanges = cache((limit: number) =>
 );
 
 /** Lightweight 5-minute cached status for the homepage hero sync indicator. */
-export const getCatalogStatus = cache(() => {
+export const getCatalogStatus = cache(async (): Promise<PublicCatalogStatus | undefined> => {
   const now = Math.floor(Date.now() / (CATALOG_STATUS_REVALIDATE_SECONDS * 1000)) *
     (CATALOG_STATUS_REVALIDATE_SECONDS * 1000);
-  return publicQuery<PublicCatalogStatus>(
+  const direct = await publicQuery<PublicCatalogStatus>(
     "catalog:publicStatus",
     { now },
     [],
     CATALOG_STATUS_REVALIDATE_SECONDS,
   );
+  if (direct) return direct;
+  // Graceful fallback before `catalog:publicStatus` is deployed on Convex.
+  const snapshot = await getCatalogSnapshot();
+  return snapshot ? { syncedAt: snapshot.syncedAt, catalogStale: false } : undefined;
 });
 
 const MAX_GGUF_MANIFEST_PAGES = 12;
@@ -103,19 +120,23 @@ const MAX_GGUF_MANIFEST_PAGES = 12;
 /**
  * Server-cached GGUF file manifests for a model page, tagged with the model's cache tag
  * so visitors get exact GGUF quant rows immediately in SSR HTML with zero Convex queries.
+ * Returns `undefined` if any repository fails or exceeds the page cap so the client can
+ * fall back safely rather than exposing a partial manifest.
  */
 export async function getGgufFilesForModel(
   slug: string,
   repos: string[],
-): Promise<Record<string, GgufFile[]>> {
+): Promise<Record<string, GgufFile[]> | undefined> {
   const uniqueRepos = [...new Set(repos)];
   if (uniqueRepos.length === 0) return {};
   const tag = catalogModelTag(slug);
+  let incomplete = false;
   const results = await Promise.all(
     uniqueRepos.map(async (repo): Promise<[string, GgufFile[]] | null> => {
       const builds: ArtifactBuild[] = [];
       let cursor: string | null = null;
       let revision: string | undefined;
+      let finished = false;
       for (let pageIndex = 0; pageIndex < MAX_GGUF_MANIFEST_PAGES; pageIndex += 1) {
         const page: { page: ArtifactBuild[]; isDone: boolean; continueCursor: string } | undefined =
           await publicQuery(
@@ -127,15 +148,26 @@ export async function getGgufFilesForModel(
             },
             [tag],
           );
-        if (!page) return null;
+        if (!page) {
+          incomplete = true;
+          return null;
+        }
         builds.push(...page.page);
         if (pageIndex === 0 && page.page[0]?.revision) revision = page.page[0].revision;
-        if (page.isDone || !page.continueCursor) break;
+        if (page.isDone || !page.continueCursor) {
+          finished = true;
+          break;
+        }
         cursor = page.continueCursor;
+      }
+      if (!finished) {
+        incomplete = true;
+        return null;
       }
       const files = ggufFiles(builds);
       return files.length > 0 ? [repo, files] : null;
     }),
   );
+  if (incomplete) return undefined;
   return Object.fromEntries(results.filter((item): item is [string, GgufFile[]] => item !== null));
 }

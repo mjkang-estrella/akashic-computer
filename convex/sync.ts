@@ -1,4 +1,6 @@
 import { patchCatalogEntry, insertCatalogEntry, deleteCatalogEntry } from "./catalogSnapshot";
+import { queueSiteRevalidation } from "./siteRevalidation";
+import { catalogModelTag } from "../src/lib/atlas/cacheTags";
 import { storeArtifactBuilds } from "./artifactBuilds";
 import {
   internalAction,
@@ -674,9 +676,12 @@ export const applyRepoResult = internalMutation({
           .query("catalogEntries")
           .withIndex("by_slug", (q) => q.eq("slug", payload!.slug))
           .unique();
-    await storeArtifactBuilds(ctx, payload.slug, parsed.builds ?? [], args.now);
+    const buildsChanged = await storeArtifactBuilds(ctx, payload.slug, parsed.builds ?? [], args.now);
     const publicPayload = clean(payload);
     const publicChanged = !existingEntry || !convexValuesEqual(existingEntry.payload, publicPayload);
+    if (buildsChanged && !publicChanged) {
+      await queueSiteRevalidation(ctx, [catalogModelTag(payload.slug)]);
+    }
     const sourceRepos = payload.artifacts.map((artifact) => artifact.repo);
     const catalogValue = {
       slug: payload.slug,
@@ -1136,21 +1141,31 @@ export const recoverStalledWebhooks = internalMutation({
 const STALE_AUDIT_MS = 6 * 60 * 60 * 1000;
 
 const WEBHOOK_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+const FAILED_WEBHOOK_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const SYNC_RUN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_PRUNE_STEPS = 10;
 
 /** Bounded daily retention cleanup so settled audit/webhook logs never grow unboundedly. */
 export const pruneSyncHistory = internalMutation({
-  args: { now: v.optional(v.number()) },
+  args: { now: v.optional(v.number()), step: v.optional(v.number()) },
   returns: v.object({ deletedWebhooks: v.number(), deletedRuns: v.number() }),
   handler: async (ctx, args) => {
     const now = args.now ?? Date.now();
+    const step = args.step ?? 0;
     let deletedWebhooks = 0;
-    for (const status of ["processed", "superseded", "ignored"] as const) {
+    let hasMore = false;
+    for (const [status, retentionMs] of [
+      ["processed", WEBHOOK_RETENTION_MS],
+      ["superseded", WEBHOOK_RETENTION_MS],
+      ["ignored", WEBHOOK_RETENTION_MS],
+      ["failed", FAILED_WEBHOOK_RETENTION_MS],
+    ] as const) {
       const old = await ctx.db
         .query("webhookEvents")
         .withIndex("by_status_and_received", (q) =>
-          q.eq("status", status).lt("receivedAt", now - WEBHOOK_RETENTION_MS))
+          q.eq("status", status).lt("receivedAt", now - retentionMs))
         .take(100);
+      if (old.length === 100) hasMore = true;
       for (const row of old) {
         await ctx.db.delete(row._id);
         deletedWebhooks += 1;
@@ -1163,11 +1178,18 @@ export const pruneSyncHistory = internalMutation({
         .query("syncRuns")
         .withIndex("by_kind_started", (q) => q.eq("kind", kind).lt("startedAt", cutoff))
         .take(100);
+      let deletedKind = 0;
       for (const row of old) {
-        if (row.status === "running") continue;
+        // Keep active audit runs, but delete orphaned 14d+ webhook runs so they cannot block pruning.
+        if (kind === "audit" && row.status === "running") continue;
         await ctx.db.delete(row._id);
         deletedRuns += 1;
+        deletedKind += 1;
       }
+      if (deletedKind === 100) hasMore = true;
+    }
+    if (hasMore && step + 1 < MAX_PRUNE_STEPS) {
+      await ctx.scheduler.runAfter(0, internal.sync.pruneSyncHistory, { now, step: step + 1 });
     }
     return { deletedWebhooks, deletedRuns };
   },
