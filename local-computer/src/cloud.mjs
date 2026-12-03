@@ -1,8 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { ConvexClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
 import { stateDir } from "./config.mjs";
 import { MAX_OUTPUT_CHARS } from "./runner.mjs";
+
+export const HEARTBEAT_INTERVAL_MS = 150_000;
+export const FALLBACK_CLAIM_INTERVAL_MS = 15_000;
+export const PROGRESS_BATCH_MS = 2_000;
+export const PROGRESS_KEEPALIVE_MS = 15_000;
+
+const WORK_SIGNAL_REF = makeFunctionReference("connector:workSignal");
+
 export function cloudConfig() {
   try {
     return JSON.parse(readFileSync(join(stateDir, "cloud.json"), "utf8"));
@@ -10,6 +20,65 @@ export function cloudConfig() {
     return null;
   }
 }
+
+export function deriveCloudUrl(pairing, config = {}) {
+  if (typeof config?.cloudUrl === "string" && config.cloudUrl) return config.cloudUrl;
+  if (typeof pairing?.cloudUrl === "string" && pairing.cloudUrl) return pairing.cloudUrl;
+  if (typeof pairing?.site === "string" && pairing.site.endsWith(".convex.site")) {
+    return pairing.site.replace(/\.convex\.site$/, ".convex.cloud");
+  }
+  return null;
+}
+
+export function workSignalHash(token) {
+  return createHash("sha256").update(`work-signal:${token}`).digest("hex");
+}
+
+function defaultSubscribeWorkSignal({ cloudUrl, signalHash, onSignal, onConnectedChange }) {
+  if (!cloudUrl || !signalHash || typeof globalThis.WebSocket !== "function") return null;
+  const client = new ConvexClient(cloudUrl, {
+    webSocketConstructor: globalThis.WebSocket,
+    unsavedChangesWarning: false,
+  });
+  let connected = false;
+  const unsubscribeConnection =
+    typeof client.subscribeToConnectionState === "function"
+      ? client.subscribeToConnectionState((state) => {
+          const next = Boolean(state?.isWebSocketConnected);
+          if (next !== connected) {
+            connected = next;
+            onConnectedChange(next);
+          }
+        })
+      : null;
+  const unsubscribe = client.onUpdate(
+    WORK_SIGNAL_REF,
+    { signalHash },
+    (hasWork) => {
+      if (!connected) {
+        connected = true;
+        onConnectedChange(true);
+      }
+      if (hasWork) onSignal();
+    },
+    () => {
+      if (connected) {
+        connected = false;
+        onConnectedChange(false);
+      }
+    },
+  );
+  return () => {
+    try {
+      unsubscribe?.();
+    } catch {}
+    try {
+      unsubscribeConnection?.();
+    } catch {}
+    void client.close().catch(() => {});
+  };
+}
+
 export async function cloudCall(
   operation,
   body,
@@ -52,6 +121,14 @@ export class CloudRelay {
       return result;
     };
     this.paired = options.paired || cloudConfig;
+    this.subscribeWorkSignal =
+      options.subscribeWorkSignal === false
+        ? null
+        : options.subscribeWorkSignal || defaultSubscribeWorkSignal;
+    this.heartbeatIntervalMs =
+      options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+    this.fallbackClaimIntervalMs =
+      options.fallbackClaimIntervalMs ?? FALLBACK_CLAIM_INTERVAL_MS;
     this.failures = 0;
     this.nextAttempt = 0;
     this.store = store;
@@ -65,14 +142,70 @@ export class CloudRelay {
     this.busy = false;
     this.inventorySignature = null;
     this.reported = new Map();
+    this.signalConnected = false;
+    this.signalKey = null;
+    this.signalClose = null;
+    this.workSignaled = false;
   }
   start() {
+    this.ensureSignalSubscription();
     this.timer = setInterval(() => void this.tick(), 1000);
     void this.tick();
   }
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
+    this.closeSignalSubscription();
+  }
+  closeSignalSubscription() {
+    if (this.signalClose) {
+      try {
+        this.signalClose();
+      } catch {}
+      this.signalClose = null;
+    }
+    this.signalKey = null;
+    this.signalConnected = false;
+  }
+  ensureSignalSubscription() {
+    if (
+      this.stopped ||
+      this.config.relayEnabled === false ||
+      !this.subscribeWorkSignal
+    ) {
+      this.closeSignalSubscription();
+      return;
+    }
+    const pairing = this.paired();
+    if (!pairing || typeof pairing !== "object" || typeof pairing.token !== "string") {
+      this.closeSignalSubscription();
+      return;
+    }
+    const cloudUrl = deriveCloudUrl(pairing, this.config);
+    if (!cloudUrl) {
+      this.closeSignalSubscription();
+      return;
+    }
+    const signalHash = workSignalHash(pairing.token);
+    const key = `${cloudUrl}:${signalHash}`;
+    if (this.signalKey === key && this.signalClose) return;
+    this.closeSignalSubscription();
+    this.signalKey = key;
+    this.signalClose = this.subscribeWorkSignal({
+      cloudUrl,
+      signalHash,
+      onSignal: () => {
+        this.workSignaled = true;
+        if (!this.stopped) void this.tick();
+      },
+      onConnectedChange: (connected) => {
+        this.signalConnected = connected;
+        if (connected && !this.stopped) {
+          this.workSignaled = true;
+          void this.tick();
+        }
+      },
+    });
   }
   async tick() {
     if (
@@ -83,66 +216,11 @@ export class CloudRelay {
       Date.now() < this.nextAttempt
     )
       return;
+    this.ensureSignalSubscription();
     this.busy = true;
     this.contacted = false;
     let failed = false;
     try {
-      if (Date.now() - this.lastHeartbeat > 15000) {
-        const snapshot = await this.fleet.snapshot();
-        const models = await this.fleet.models();
-        const devices = snapshot.hosts.map((h) => ({
-          localId: h.id,
-          name: h.id === "local-mac" ? "This Mac" : h.id,
-          role: h.role || "controller",
-          state: h.state || "observed",
-          // Inventory entries without a state have no status either, and the cloud
-          // rejects a heartbeat whose device is missing one.
-          status: h.status || h.state || "unknown",
-          ...(h.observedAt ? { observedAt: Date.parse(h.observedAt) } : {}),
-          ...(h.hardware ? { hardware: h.hardware } : {}),
-          ...(h.memory?.MemTotal
-            ? {
-                memoryTotal: h.memory.MemTotal,
-                memoryAvailable: h.memory.MemAvailable,
-              }
-            : {}),
-          ...(h.allocation_group ? { group: h.allocation_group } : {}),
-          ...(h.error
-            ? { note: h.error }
-            : h.failedUnits && h.failedUnits !== "unavailable"
-              ? { note: h.failedUnits.slice(0, 1000) }
-              : {}),
-        }));
-        const deployments = models.models.map((m) => ({
-          localId: m.id,
-          model: m.id,
-          status: models.status,
-          ...(this.config.artifactRepo
-            ? { artifactRepo: this.config.artifactRepo }
-            : {}),
-        }));
-        const inventorySignature = JSON.stringify({
-          pairing: this.paired(),
-          devices: devices
-            .map((device) => ({ ...device, observedAt: undefined }))
-            .sort((a, b) => a.localId.localeCompare(b.localId)),
-          deployments: [...deployments].sort((a, b) =>
-            a.localId.localeCompare(b.localId),
-          ),
-        });
-        await this.request("heartbeat", {
-          ...(inventorySignature !== this.inventorySignature
-            ? { devices, deployments }
-            : {}),
-          ...(this.config.controllerName
-            ? { name: this.config.controllerName }
-            : {}),
-        });
-        this.inventorySignature = inventorySignature;
-        this.lastHeartbeat = Date.now();
-        this.failures = 0;
-        this.nextAttempt = 0;
-      }
       const pairing = this.paired();
       const samePairing = (j) =>
         j.cloudConnectorId === pairing.connectorId &&
@@ -150,18 +228,100 @@ export class CloudRelay {
       const unsynced = this.store.data.jobs.find(
         (j) => j.cloudJobId && !j.cloudCompleted && samePairing(j),
       );
+      const runnerBusy =
+        Boolean(this.runner.active) ||
+        this.store.data.jobs.some((j) => j.status === "queued");
+      const canClaim = !unsynced && !runnerBusy;
+
+      const now = Date.now();
+      const heartbeatDue = now - this.lastHeartbeat > this.heartbeatIntervalMs;
+      // When the reactive WebSocket signal is live, skip idle periodic claim polling and
+      // wake immediately when work arrives (or piggyback on the 150s heartbeat poll).
+      const claimDue =
+        canClaim &&
+        (this.workSignaled ||
+          heartbeatDue ||
+          (!this.signalConnected &&
+            now - this.lastClaim >= this.fallbackClaimIntervalMs));
+
+      let claim = null;
+      if (heartbeatDue || claimDue) {
+        const pollBody = {};
+        let nextInventorySignature = this.inventorySignature;
+        if (heartbeatDue) {
+          const snapshot = await this.fleet.snapshot();
+          const models = await this.fleet.models();
+          const devices = snapshot.hosts.map((h) => ({
+            localId: h.id,
+            name: h.id === "local-mac" ? "This Mac" : h.id,
+            role: h.role || "controller",
+            state: h.state || "observed",
+            // Inventory entries without a state have no status either, and the cloud
+            // rejects a heartbeat whose device is missing one.
+            status: h.status || h.state || "unknown",
+            ...(h.observedAt ? { observedAt: Date.parse(h.observedAt) } : {}),
+            ...(h.hardware ? { hardware: h.hardware } : {}),
+            ...(h.memory?.MemTotal
+              ? {
+                  memoryTotal: h.memory.MemTotal,
+                  memoryAvailable: h.memory.MemAvailable,
+                }
+              : {}),
+            ...(h.allocation_group ? { group: h.allocation_group } : {}),
+            ...(h.error
+              ? { note: h.error }
+              : h.failedUnits && h.failedUnits !== "unavailable"
+                ? { note: h.failedUnits.slice(0, 1000) }
+                : {}),
+          }));
+          const deployments = models.models.map((m) => ({
+            localId: m.id,
+            model: m.id,
+            status: models.status,
+            ...(this.config.artifactRepo
+              ? { artifactRepo: this.config.artifactRepo }
+              : {}),
+          }));
+          nextInventorySignature = JSON.stringify({
+            pairing,
+            devices: devices
+              .map((device) => ({ ...device, observedAt: undefined }))
+              .sort((a, b) => a.localId.localeCompare(b.localId)),
+            deployments: [...deployments].sort((a, b) =>
+              a.localId.localeCompare(b.localId),
+            ),
+          });
+          pollBody.includeHeartbeat = true;
+          if (nextInventorySignature !== this.inventorySignature) {
+            pollBody.devices = devices;
+            pollBody.deployments = deployments;
+          }
+          if (this.config.controllerName) {
+            pollBody.name = this.config.controllerName;
+          }
+        }
+        if (claimDue) {
+          pollBody.canClaim = true;
+          pollBody.leaseId = randomUUID();
+        }
+        const response = await this.request("poll", pollBody);
+        if (heartbeatDue) {
+          this.inventorySignature = nextInventorySignature;
+          this.lastHeartbeat = Date.now();
+        }
+        if (claimDue) {
+          this.lastClaim = Date.now();
+          this.workSignaled = false;
+          claim = response?.claim ?? null;
+        }
+        this.failures = 0;
+        this.nextAttempt = 0;
+      }
+
       if (unsynced) {
         await this.report(unsynced);
         return;
       }
-      if (
-        this.runner.active ||
-        this.store.data.jobs.some((j) => j.status === "queued")
-      )
-        return;
-      if (Date.now() - this.lastClaim < 5000) return;
-      this.lastClaim = Date.now();
-      const claim = await this.request("claim", { leaseId: randomUUID() });
       if (!claim) return;
       const prior = this.store.data.jobs.find(
         (j) => j.cloudJobId === claim.job._id && samePairing(j),
@@ -225,6 +385,7 @@ export class CloudRelay {
         console.error(`Cloud relay paused: ${e.message}`);
       this.lastError = e.message;
       if (e.status === 401) {
+        this.closeSignalSubscription();
         for (const j of this.store.data.jobs.filter(
           (j) => j.cloudJobId && ["running", "queued"].includes(j.status),
         ))
@@ -270,11 +431,14 @@ export class CloudRelay {
     const previous = this.reported.get(j.id);
     const now = Date.now();
     // Batch changed output at 2 seconds; retain cancellation checks and lease renewal
-    // at 5 seconds even when inference has not produced any new text.
+    // at 15 seconds (well under the 45s lease) when inference has not produced new text.
     if (
       !final &&
       previous &&
-      now - previous.at < (signature === previous.signature ? 5000 : 2000)
+      now - previous.at <
+        (signature === previous.signature
+          ? PROGRESS_KEEPALIVE_MS
+          : PROGRESS_BATCH_MS)
     )
       return;
     const sequence = (j.cloudSequence || 0) + 1;

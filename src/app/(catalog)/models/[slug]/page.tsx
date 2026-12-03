@@ -4,7 +4,7 @@ import { ModelDetailRoute } from "@/components/atlas/ModelDetailRoute";
 import { modelDescription } from "@/lib/atlas/models";
 import { hydratePublishedEntries } from "@/lib/atlas/published";
 import { getCapabilityComparisons } from "@/lib/atlas/capabilityData";
-import { getCatalogEntry } from "@/lib/atlas/serverCatalog";
+import { getCatalogEntry, getGgufFilesForModel } from "@/lib/atlas/serverCatalog";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -40,7 +40,22 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function ModelPage({ params }: Props) {
   const { slug } = await params;
   const published = await getCatalogEntry(slug);
-  // Undefined means the catalog was unreachable; the browser subscription decides then.
+  // Undefined means the catalog was unreachable; the browser fallback decides then.
   if (published === null) notFound();
-  return <ModelDetailRoute slug={slug} initialEntry={published} capabilityComparisons={published ? getCapabilityComparisons(published) : {}} />;
+  const ggufRepos = published
+    ? published.artifacts
+        .filter((artifact) => artifact.format.toUpperCase() === "GGUF")
+        .map((artifact) => artifact.repo)
+    : [];
+  const initialGgufFiles = published
+    ? await getGgufFilesForModel(slug, ggufRepos)
+    : undefined;
+  return (
+    <ModelDetailRoute
+      slug={slug}
+      initialEntry={published}
+      initialGgufFiles={initialGgufFiles}
+      capabilityComparisons={published ? getCapabilityComparisons(published) : {}}
+    />
+  );
 }

@@ -39,6 +39,36 @@ export const runningDeployment = query({
     return newest;
   },
 });
+/** Batch version of `runningDeployment` so a model page opens one subscription instead of one per artifact row. */
+export const onlineDeployments = query({
+  args: {},
+  returns: v.array(v.object({ repo: v.string(), id: v.id("deployments"), model: v.string(), lastSeenAt: v.number() })),
+  handler: async (ctx) => {
+    const ownerId = await allowedOwner(ctx);
+    if (!ownerId) return [];
+    const ds = await ctx.db
+      .query("deployments")
+      .withIndex("by_owner", (q) => q.eq("ownerId", ownerId))
+      .take(100);
+    const connectorCache = new Map<string, { lastSeenAt: number; revoked: boolean }>();
+    const newestByRepo = new Map<string, { repo: string; id: typeof ds[number]["_id"]; model: string; lastSeenAt: number }>();
+    for (const d of ds) {
+      if (!d.artifactRepo || d.status !== "online") continue;
+      let conn = connectorCache.get(d.connectorId);
+      if (!conn) {
+        const c = await ctx.db.get(d.connectorId);
+        conn = { lastSeenAt: c?.lastSeenAt ?? 0, revoked: !c || !!c.revokedAt };
+        connectorCache.set(d.connectorId, conn);
+      }
+      if (conn.revoked) continue;
+      const prior = newestByRepo.get(d.artifactRepo);
+      if (!prior || conn.lastSeenAt > prior.lastSeenAt) {
+        newestByRepo.set(d.artifactRepo, { repo: d.artifactRepo, id: d._id, model: d.model, lastSeenAt: conn.lastSeenAt });
+      }
+    }
+    return [...newestByRepo.values()];
+  },
+});
 export const overview = query({
   args: {},
   handler: async (ctx) => {
@@ -300,6 +330,11 @@ export const revokeConnector = mutation({
     const c = await ctx.db.get(id);
     if (!c || c.ownerId !== ownerId) throw new Error("Connector not found.");
     await ctx.db.patch(id, { revokedAt: Date.now() });
+    const signals = await ctx.db
+      .query("connectorSignals")
+      .withIndex("by_connector", (q) => q.eq("connectorId", id))
+      .take(10);
+    for (const s of signals) await ctx.db.delete(s._id);
     for (const status of ["queued", "running", "cancelling"] as const) {
       const jobs = await ctx.db
         .query("workspaceJobs")

@@ -214,6 +214,32 @@ export const getBySlug = query({
   },
 });
 
+/** Minimal status payload for the public homepage hero — avoids reading webhookEvents or syncRuns. */
+export const publicStatus = query({
+  args: { now: v.number() },
+  returns: v.object({
+    syncedAt: v.union(v.number(), v.null()),
+    catalogStale: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const [snapshotState, sources] = await Promise.all([
+      ctx.db
+        .query("catalogSnapshotState")
+        .withIndex("by_key", (q) => q.eq("key", STATE_KEY))
+        .unique(),
+      ctx.db
+        .query("monitoredSources")
+        .withIndex("by_enabled", (q) => q.eq("enabled", true))
+        .take(100),
+    ]);
+    const sourceHealth = summarizeSourceHealth(sources, args.now);
+    return {
+      syncedAt: snapshotState?.syncedAt ?? null,
+      catalogStale: sourceHealth.level === "stale",
+    };
+  },
+});
+
 export const healthSummary = query({
   args: { now: v.number() },
   returns: healthSummaryValue,

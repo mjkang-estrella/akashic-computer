@@ -9,6 +9,7 @@ export const schemas = {
   account_overview: z.object({}),
   account_sessions: z.object({}),
   account_session: z.object({ id: z.string() }),
+  account_bundle: z.object({ id: z.string().optional() }),
   account_create: z.object({
     deploymentId: z.string(),
     mode: z.enum(["chat", "agent"]),
@@ -68,6 +69,11 @@ export class Service {
         return this.cloudCall("client-read", {
           operation: "session",
           conversationId: a.id,
+        });
+      case "account_bundle":
+        return this.cloudCall("client-read", {
+          operation: "bundle",
+          ...(a.id ? { conversationId: a.id } : {}),
         });
       case "account_create":
         return this.cloudCall("client-write", { operation: "create", ...a });

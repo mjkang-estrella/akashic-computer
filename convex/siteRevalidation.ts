@@ -117,6 +117,31 @@ async function postTags(target: { url: string; secret: string }, tags: string[])
   return false;
 }
 
+/**
+ * Cron entrypoint: checks for any queued tag in a single tiny mutation and schedules the
+ * HTTP flush action only when work exists, avoiding idle hourly action cold starts.
+ */
+export const scheduleFlushIfPending = internalMutation({
+  args: { includeListWide: v.boolean() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    if (!revalidationTarget()) return false;
+    const hasPending =
+      (await ctx.db
+        .query("siteRevalidations")
+        .withIndex("by_list_wide", (q) => q.eq("listWide", false))
+        .first()) !== null ||
+      (args.includeListWide &&
+        (await ctx.db
+          .query("siteRevalidations")
+          .withIndex("by_list_wide", (q) => q.eq("listWide", true))
+          .first()) !== null);
+    if (!hasPending) return false;
+    await ctx.scheduler.runAfter(0, internal.siteRevalidation.flush, args);
+    return true;
+  },
+});
+
 export const flush = internalAction({
   args: { includeListWide: v.boolean() },
   returns: v.null(),

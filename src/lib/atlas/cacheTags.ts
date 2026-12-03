@@ -12,6 +12,10 @@ export const CATALOG_CHANGES_TAG = "catalog:changes";
 const MODEL_TAG_PREFIX = "catalog:model:";
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,199}$/;
 
+export function isValidCatalogSlug(slug: string): boolean {
+  return SLUG_PATTERN.test(slug);
+}
+
 /** One model's page, feed and social images. */
 export function catalogModelTag(slug: string): string {
   return `${MODEL_TAG_PREFIX}${slug}`;

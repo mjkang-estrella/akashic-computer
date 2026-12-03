@@ -126,11 +126,14 @@ function LocalApp() {
         }
       }
       if (account && connection.connected) {
-        const [o, s, c] = await Promise.all([
-          call<RawOverview>("account_overview"),
-          call<RawSession[]>("account_sessions"),
-          id ? call<RawData>("account_session", { id }) : null,
-        ]);
+        const bundle = await call<{
+          overview: RawOverview;
+          sessions: RawSession[];
+          session: RawData | null;
+        }>("account_bundle", id ? { id } : {});
+        const o = bundle.overview;
+        const s = bundle.sessions;
+        const c = bundle.session;
         setData({
           sessions: s.map((s) => ({
             id: s._id,
@@ -218,18 +221,33 @@ function LocalApp() {
       setLoading(false);
     }
   }, [account, id]);
+  const hasActiveJob = data.jobs.some((j) =>
+    ["queued", "running", "cancelling"].includes(j.status),
+  );
+  // Poll rapidly only while a job is actively running or in local mode; slow down
+  // when an account session is idle and pause while the tab is hidden.
+  const pollIntervalMs = account && !hasActiveJob ? 30_000 : 2_000;
   useEffect(() => {
     let pending = false;
     const run = async () => {
-      if (pending) return;
+      if (pending || document.hidden) return;
       pending = true;
       await refresh();
       pending = false;
     };
+    const onVisible = () => {
+      if (!document.hidden) void run();
+    };
     void run();
-    const timer = setInterval(() => void run(), 2000);
-    return () => clearInterval(timer);
-  }, [refresh]);
+    const timer = setInterval(() => void run(), pollIntervalMs);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [refresh, pollIntervalMs]);
   if (login)
     return (
       <main className="local-login">

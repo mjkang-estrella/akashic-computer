@@ -209,10 +209,38 @@ export const finalizeSync = internalMutation({
       .withIndex("by_provider_and_available", (q) => q.eq("provider", args.provider).eq("available", true))
       .take(MAX_RECIPES);
     let removed = 0;
+    const affectedRepos = new Set<string>();
     for (const recipe of providerRecipes) {
-      if (currentIds.has(recipe.upstreamId)) continue;
-      await ctx.db.patch(recipe._id, { available: false, lastSyncedAt: args.now });
-      removed += 1;
+      if (!currentIds.has(recipe.upstreamId)) {
+        await ctx.db.patch(recipe._id, { available: false, lastSyncedAt: args.now });
+        removed += 1;
+        for (const repo of recipe.artifactRepos) affectedRepos.add(repo);
+      } else if (recipe.lastSyncedAt === args.now) {
+        for (const repo of recipe.artifactRepos) affectedRepos.add(repo);
+      }
+    }
+
+    const state = await ctx.db
+      .query("deploymentRecipeSyncState")
+      .withIndex("by_provider", (q) => q.eq("provider", args.provider))
+      .unique();
+    if (!state) throw new Error(`${args.provider} recipe sync state disappeared`);
+
+    // Fast path: upstream revision changed (e.g. README/CI/engine commit) without changing
+    // any recipe content or availability — skip scanning catalogEntries altogether.
+    if (!args.initialSync && args.inserted === 0 && args.updated === 0 && removed === 0) {
+      await ctx.db.patch(state._id, {
+        sourceRevision: args.sourceRevision,
+        recipeIds: args.recipeIds,
+        status: "success",
+        completedAt: args.now,
+        lastSuccessAt: args.now,
+        lastError: undefined,
+        inserted: 0,
+        updated: 0,
+        removed: 0,
+      });
+      return { removed: 0, matchedEntries: state.matchedEntries, changedEntries: 0 };
     }
 
     const availableRecipes = (await Promise.all(
@@ -232,8 +260,40 @@ export const finalizeSync = internalMutation({
       }
     }
 
-    const entries = await ctx.db.query("catalogEntries").withIndex("by_updated").take(2_000);
-    let matchedEntries = 0;
+    // Targeted path: when only a bounded set of recipe repos changed after initial sync,
+    // resolve only the affected catalog entries through the indexed artifact graph instead
+    // of scanning every full catalogEntries document.
+    let useTargeted = !args.initialSync && affectedRepos.size > 0 && affectedRepos.size <= 100;
+    let entries;
+    if (useTargeted) {
+      const slugs = new Set<string>();
+      for (const repo of affectedRepos) {
+        const artifacts = await ctx.db
+          .query("artifacts")
+          .withIndex("by_repo", (q) => q.eq("huggingFaceRepo", repo))
+          .take(20);
+        for (const artifact of artifacts) {
+          const variant = await ctx.db.get(artifact.variantId);
+          const size = variant ? await ctx.db.get(variant.sizeId) : null;
+          if (size) slugs.add(size.slug);
+        }
+      }
+      // If the normalized artifacts table is populated (normal production state), targeted
+      // lookup is complete; if empty (e.g. legacy unnormalized fixtures), fall back safely.
+      const hasNormalizedGraph = slugs.size > 0 || (await ctx.db.query("artifacts").first()) !== null;
+      if (hasNormalizedGraph) {
+        entries = (await Promise.all(
+          [...slugs].map((slug) =>
+            ctx.db.query("catalogEntries").withIndex("by_slug", (q) => q.eq("slug", slug)).unique()),
+        )).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+      } else {
+        useTargeted = false;
+        entries = await ctx.db.query("catalogEntries").withIndex("by_updated").take(2_000);
+      }
+    } else {
+      entries = await ctx.db.query("catalogEntries").withIndex("by_updated").take(2_000);
+    }
+    let matchedEntries = useTargeted ? state.matchedEntries : 0;
     let changedEntries = 0;
     for (const entry of entries) {
       const payload = entry.payload as PublishedCatalogEntry;
@@ -263,8 +323,15 @@ export const finalizeSync = internalMutation({
           variants: recipe.variants,
           artifactRepos: recipe.artifactRepos,
         }));
-      if (matches.some((recipe) => recipe.provider === args.provider)) matchedEntries += 1;
       const previous = payload.deploymentRecipes ?? [];
+      const hadProvider = previous.some((recipe) => recipe.provider === args.provider);
+      const hasProvider = matches.some((recipe) => recipe.provider === args.provider);
+      if (useTargeted) {
+        if (hasProvider && !hadProvider) matchedEntries += 1;
+        else if (!hasProvider && hadProvider) matchedEntries = Math.max(0, matchedEntries - 1);
+      } else if (hasProvider) {
+        matchedEntries += 1;
+      }
       if (equal(previous, matches)) continue;
       const nextPayload = { ...payload, deploymentRecipes: matches };
       await patchCatalogEntry(ctx, entry, { payload: clean(nextPayload) as typeof entry.payload });
@@ -291,11 +358,6 @@ export const finalizeSync = internalMutation({
       }
     }
 
-    const state = await ctx.db
-      .query("deploymentRecipeSyncState")
-      .withIndex("by_provider", (q) => q.eq("provider", args.provider))
-      .unique();
-    if (!state) throw new Error(`${args.provider} recipe sync state disappeared`);
     await ctx.db.patch(state._id, {
       sourceRevision: args.sourceRevision,
       recipeIds: args.recipeIds,
@@ -471,10 +533,11 @@ async function syncProvider(
   repository: string,
   force: boolean,
   loader: (sourceRevision: string) => Promise<ParsedDeploymentRecipe[]>,
+  atomPath = "commits/main.atom",
 ): Promise<RecipeSyncResult> {
   let sourceRevision: string | undefined;
   try {
-    const feed = await fetchText(`https://github.com/${repository}/commits/main.atom`);
+    const feed = await fetchText(`https://github.com/${repository}/${atomPath}`);
     sourceRevision = githubRevisionFromAtom(feed) ?? undefined;
     if (!sourceRevision) throw new Error(`GitHub did not return the ${provider} recipe revision`);
     const state: SyncState = await ctx.runQuery(internal.deploymentRecipeSync.getSyncState, { provider });
@@ -510,7 +573,8 @@ export const syncSglang = internalAction({
   args: { force: v.optional(v.boolean()) },
   returns: syncResultValue,
   handler: async (ctx, args): Promise<RecipeSyncResult> =>
-    await syncProvider(ctx, "sglang", SGLANG_REPOSITORY, args.force ?? false, loadSglangRecipes),
+    // Track only docs/ commits in the sglang monorepo so engine-only commits skip re-syncing.
+    await syncProvider(ctx, "sglang", SGLANG_REPOSITORY, args.force ?? false, loadSglangRecipes, "commits/main/docs.atom"),
 });
 
 const providerRunValue = v.object({

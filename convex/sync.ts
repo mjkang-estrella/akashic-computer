@@ -181,6 +181,89 @@ export const sourceRepoByName = internalQuery({
   },
 });
 
+export const sourceReposByOwner = internalQuery({
+  args: { owner: v.string() },
+  returns: v.array(v.object({
+    repoName: v.string(),
+    headSha: v.optional(v.string()),
+    status: v.union(v.literal("published"), v.literal("skipped"), v.literal("missing"), v.literal("failed")),
+    missingCount: v.number(),
+  })),
+  handler: async (ctx, args) => {
+    const repos = await ctx.db
+      .query("sourceRepositories")
+      .withIndex("by_owner", (q) => q.eq("owner", args.owner))
+      .take(2_000);
+    return repos.map((repo) => ({
+      repoName: repo.repoName,
+      headSha: repo.headSha,
+      status: repo.status,
+      missingCount: repo.missingCount,
+    }));
+  },
+});
+
+export const prepareWebhook = internalMutation({
+  args: { eventId: v.id("webhookEvents") },
+  returns: v.union(v.null(), v.object({
+    event: v.object({
+      status: v.union(v.literal("pending"), v.literal("superseded"), v.literal("processed"), v.literal("ignored"), v.literal("failed")),
+      owner: v.string(),
+      repoId: v.string(),
+      repoName: v.string(),
+      scope: v.string(),
+      action: v.string(),
+    }),
+    prior: sourceRepoResultValue,
+    source: sourceRuleResultValue,
+  })),
+  handler: async (ctx, args) => {
+    const event = await ctx.db.get(args.eventId);
+    if (!event || event.status !== "pending") return null;
+    await ctx.db.patch(event._id, { processingStartedAt: Date.now() });
+    const [prior, sourceByKey] = await Promise.all([
+      ctx.db
+        .query("sourceRepositories")
+        .withIndex("by_repo_id", (q) => q.eq("repoId", event.repoId))
+        .first(),
+      ctx.db
+        .query("monitoredSources")
+        .withIndex("by_owner_key", (q) => q.eq("ownerKey", normalizeOwnerKey(event.owner)))
+        .first(),
+    ]);
+    const source = sourceByKey ?? await ctx.db
+      .query("monitoredSources")
+      .withIndex("by_owner", (q) => q.eq("owner", event.owner))
+      .first();
+    return {
+      event: {
+        status: event.status,
+        owner: event.owner,
+        repoId: event.repoId,
+        repoName: event.repoName,
+        scope: event.scope,
+        action: event.action,
+      },
+      prior: prior ? {
+        repoId: prior.repoId,
+        repoName: prior.repoName,
+        status: prior.status,
+        headSha: prior.headSha,
+        weightManifestHash: prior.weightManifestHash,
+        weightsLastModifiedAt: prior.weightsLastModifiedAt,
+      } : null,
+      source: source ? {
+        owner: source.owner,
+        role: source.role,
+        enabled: source.enabled,
+        familyIds: source.familyIds,
+        includePatterns: source.includePatterns,
+        excludePatterns: source.excludePatterns,
+      } : null,
+    };
+  },
+});
+
 export const sourceRepoById = internalQuery({
   args: { repoId: v.string() },
   returns: sourceRepoResultValue,
@@ -751,15 +834,17 @@ export const finishWebhookRun = internalMutation({
 });
 
 export const completeUnchangedWebhook = internalMutation({
-  args: { eventId: v.id("webhookEvents"), runId: v.id("syncRuns"), now: v.number() },
+  args: { eventId: v.id("webhookEvents"), runId: v.optional(v.id("syncRuns")), now: v.number() },
   returns: v.null(),
   handler: async (ctx, args) => {
     await ctx.db.patch(args.eventId, { status: "processed", processedAt: args.now, nextRetryAt: undefined });
-    await ctx.db.patch(args.runId, {
-      status: "success",
-      completedAt: args.now,
-      message: "Repository SHA already processed",
-    });
+    if (args.runId) {
+      await ctx.db.patch(args.runId, {
+        status: "success",
+        completedAt: args.now,
+        message: "Repository SHA already processed",
+      });
+    }
     return null;
   },
 });
@@ -917,21 +1002,29 @@ export const processWebhook = internalAction({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const event = await ctx.runMutation(internal.sync.startWebhookProcessing, { eventId: args.eventId });
-    if (!event || event.status !== "pending") return null;
-    const runId = args.runId ?? (await ctx.runMutation(internal.sync.startWebhookRun, { owner: event.owner, now: Date.now() }));
+    const prepared = await ctx.runMutation(internal.sync.prepareWebhook, { eventId: args.eventId });
+    if (!prepared || prepared.event.status !== "pending") return null;
+    const { event, prior, source } = prepared;
+    let runId = args.runId;
+    const ensureRunId = async () => {
+      if (!runId) {
+        runId = await ctx.runMutation(internal.sync.startWebhookRun, { owner: event.owner, now: Date.now() });
+      }
+      return runId;
+    };
     try {
       if (event.action === "delete") {
         const result = await fetchRepo(event.repoName);
         if (result.status === 404) {
+          const activeRunId = await ensureRunId();
           await ctx.runMutation(internal.sync.removeRepository, {
             repoName: event.repoName,
             explicit: true,
             now: Date.now(),
             eventId: args.eventId,
-            runId,
+            runId: activeRunId,
           });
-          await ctx.runMutation(internal.sync.finishWebhookRun, { runId, now: Date.now(), success: true });
+          await ctx.runMutation(internal.sync.finishWebhookRun, { runId: activeRunId, now: Date.now(), success: true });
           return null;
         }
         if (!result.data) throw new Error(`Delete confirmation failed with HTTP ${result.status}`);
@@ -939,7 +1032,6 @@ export const processWebhook = internalAction({
       const response = await fetchRepo(event.repoName);
       if (!response.data) throw new Error(`Hugging Face repo fetch failed: ${response.status}`);
       const normalized = normalizeHuggingFaceRepo(response.data);
-      const prior = await ctx.runQuery(internal.sync.sourceRepoById, { repoId: event.repoId });
       if (
         !event.scope.startsWith("repo.config") &&
         prior?.headSha &&
@@ -951,13 +1043,13 @@ export const processWebhook = internalAction({
       ) {
         await ctx.runMutation(internal.sync.completeUnchangedWebhook, {
           eventId: args.eventId,
-          runId,
+          ...(runId ? { runId } : {}),
           now: Date.now(),
         });
         return null;
       }
-      const source = await ctx.runQuery(internal.sync.sourceByOwner, { owner: event.owner });
       if (!source?.enabled) throw new Error(`Source ${event.owner} is no longer monitored`);
+      const activeRunId = await ensureRunId();
       const classification = compactClassification(
         await classifyWithWeightMetadata(response.data, sourceRule(source)),
       );
@@ -965,18 +1057,19 @@ export const processWebhook = internalAction({
         classification,
         sourceOwner: event.owner,
         repoKey: event.repoId,
-        runId,
+        runId: activeRunId,
         eventId: args.eventId,
         now: Date.now(),
       });
-      await ctx.runMutation(internal.sync.finishWebhookRun, { runId, now: Date.now(), success: true });
+      await ctx.runMutation(internal.sync.finishWebhookRun, { runId: activeRunId, now: Date.now(), success: true });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const activeRunId = await ensureRunId();
       if (args.attempt < 2) {
         const delayMs = retryDelayForError(error, args.attempt, 30_000);
         await ctx.runMutation(internal.sync.scheduleWebhookRetry, {
           eventId: args.eventId,
-          runId,
+          runId: activeRunId,
           attempt: args.attempt,
           error: message,
           delayMs,
@@ -985,7 +1078,7 @@ export const processWebhook = internalAction({
       } else {
         await ctx.runMutation(internal.sync.failWebhook, {
           eventId: args.eventId,
-          runId,
+          runId: activeRunId,
           error: message,
           now: Date.now(),
         });
@@ -1042,6 +1135,44 @@ export const recoverStalledWebhooks = internalMutation({
 // stopped safely: its next source sees that the run is no longer running.
 const STALE_AUDIT_MS = 6 * 60 * 60 * 1000;
 
+const WEBHOOK_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+const SYNC_RUN_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Bounded daily retention cleanup so settled audit/webhook logs never grow unboundedly. */
+export const pruneSyncHistory = internalMutation({
+  args: { now: v.optional(v.number()) },
+  returns: v.object({ deletedWebhooks: v.number(), deletedRuns: v.number() }),
+  handler: async (ctx, args) => {
+    const now = args.now ?? Date.now();
+    let deletedWebhooks = 0;
+    for (const status of ["processed", "superseded", "ignored"] as const) {
+      const old = await ctx.db
+        .query("webhookEvents")
+        .withIndex("by_status_and_received", (q) =>
+          q.eq("status", status).lt("receivedAt", now - WEBHOOK_RETENTION_MS))
+        .take(100);
+      for (const row of old) {
+        await ctx.db.delete(row._id);
+        deletedWebhooks += 1;
+      }
+    }
+    let deletedRuns = 0;
+    for (const kind of ["webhook", "audit"] as const) {
+      const cutoff = now - (kind === "webhook" ? WEBHOOK_RETENTION_MS : SYNC_RUN_RETENTION_MS);
+      const old = await ctx.db
+        .query("syncRuns")
+        .withIndex("by_kind_started", (q) => q.eq("kind", kind).lt("startedAt", cutoff))
+        .take(100);
+      for (const row of old) {
+        if (row.status === "running") continue;
+        await ctx.db.delete(row._id);
+        deletedRuns += 1;
+      }
+    }
+    return { deletedWebhooks, deletedRuns };
+  },
+});
+
 export const startDailyAudit = internalMutation({
   args: { paceMs: v.optional(v.number()) },
   returns: v.object({ scheduled: v.boolean(), runId: v.id("syncRuns") }),
@@ -1061,6 +1192,7 @@ export const startDailyAudit = internalMutation({
         message: "Audit stopped making progress and was replaced by a new run",
       });
     }
+    await ctx.scheduler.runAfter(0, internal.sync.pruneSyncHistory, { now });
     const sources = (await ctx.db
       .query("monitoredSources")
       .withIndex("by_enabled", (q) => q.eq("enabled", true))
@@ -1290,13 +1422,14 @@ export const auditSource = internalAction({
         repoFailures.push(`${repoId}: ${message.split("\n")[0]}`);
         skipped += 1;
       };
+      // Load all known repositories for this owner in a single indexed query instead of
+      // one query per candidate repo (reduces ~1,500 audit queries/day to 27).
+      const existingRepos = await ctx.runQuery(internal.sync.sourceReposByOwner, { owner: args.owner });
+      const existingByName = new Map(existingRepos.map((repo) => [repo.repoName, repo]));
       for (let offset = 0; offset < candidates.length; offset += 12) {
         const batch = candidates.slice(offset, offset + 12);
-        const previous = await Promise.all(
-          batch.map((repo) => ctx.runQuery(internal.sync.sourceRepoByName, { repoName: repo.id })),
-        );
-        const changedRepos = batch.filter((repo, index) => {
-          const prior = previous[index];
+        const changedRepos = batch.filter((repo) => {
+          const prior = existingByName.get(repo.id);
           // A removed repository that returns at the same commit still needs its artifacts restored.
           return prior?.headSha !== repo.sha || prior?.status === "missing";
         });
@@ -1336,12 +1469,18 @@ export const auditSource = internalAction({
           }
         }
       }
-      await ctx.runMutation(internal.sync.markAuditMissing, {
-        owner: args.owner,
-        seen,
-        runId: args.runId,
-        now: Date.now(),
-      });
+      const seenSet = new Set(seen);
+      const needsMissingCheck = existingRepos.some((repo) =>
+        seenSet.has(repo.repoName) ? repo.missingCount !== 0 : repo.status !== "missing",
+      );
+      if (needsMissingCheck) {
+        await ctx.runMutation(internal.sync.markAuditMissing, {
+          owner: args.owner,
+          seen,
+          runId: args.runId,
+          now: Date.now(),
+        });
+      }
       const completion = await ctx.runMutation(internal.sync.finishAuditSource, {
         runId: args.runId,
         owner: args.owner,

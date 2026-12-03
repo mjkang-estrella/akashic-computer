@@ -43,6 +43,12 @@ export const workspaceTables = {
     .index("by_owner", ["ownerId"])
     .index("by_credential", ["credentialHash"])
     .index("by_owner_and_revoked", ["ownerId", "revokedAt"]),
+  connectorSignals: defineTable({
+    connectorId: v.id("connectors"),
+    signalHash: v.string(),
+  })
+    .index("by_signal_hash", ["signalHash"])
+    .index("by_connector", ["connectorId"]),
   devices: defineTable({
     ownerId: v.id("users"),
     connectorId: v.id("connectors"),

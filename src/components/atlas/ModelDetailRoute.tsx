@@ -9,6 +9,7 @@ import { ArtifactBuildPicker } from "../comparison/ArtifactBuildPicker";
 import { comparisonEnabled } from "@/lib/atlas/comparisonFlags";
 import type { PublishedCatalogEntry } from "@/lib/atlas/published";
 import type { CapabilityComparisons } from "@/lib/atlas/capabilityTypes";
+import type { GgufFile } from "@/lib/atlas/ggufFiles";
 import { ModelDetailView } from "./ModelDetailView";
 import { ModelNotFound } from "./ModelNotFound";
 
@@ -25,10 +26,12 @@ function PreferredVariant({ onVariant }: { onVariant: (variant: string | null) =
 export function ModelDetailRoute({
   slug,
   initialEntry,
+  initialGgufFiles,
   capabilityComparisons,
 }: {
   slug: string;
   initialEntry?: PublishedCatalogEntry | null;
+  initialGgufFiles?: Record<string, GgufFile[]>;
   capabilityComparisons?: CapabilityComparisons;
 }) {
   const router = useRouter();
@@ -44,6 +47,7 @@ export function ModelDetailRoute({
     </Suspense>
     <ModelDetailView
       entry={entry}
+      initialGgufFiles={initialGgufFiles}
       capabilityComparisons={capabilityComparisons}
       rig={rig}
       context={context}

@@ -56,9 +56,29 @@ export const connectorHttp = httpAction(async (ctx, request) => {
       return reply(
         await ctx.runMutation(internal.connector.heartbeat, {
           credentialHash,
+          signalHash: await digest(`work-signal:${token}`),
           devices: body.devices,
           deployments: body.deployments,
           ...(body.name ? { name: body.name } : {}),
+        }),
+      );
+    if (op === "poll")
+      return reply(
+        await ctx.runMutation(internal.connector.poll, {
+          credentialHash,
+          signalHash: await digest(`work-signal:${token}`),
+          ...(body.includeHeartbeat !== undefined
+            ? { includeHeartbeat: Boolean(body.includeHeartbeat) }
+            : {}),
+          ...(body.devices !== undefined ? { devices: body.devices } : {}),
+          ...(body.deployments !== undefined
+            ? { deployments: body.deployments }
+            : {}),
+          ...(body.name ? { name: body.name } : {}),
+          ...(body.canClaim !== undefined
+            ? { canClaim: Boolean(body.canClaim) }
+            : {}),
+          ...(body.leaseId ? { leaseId: String(body.leaseId) } : {}),
         }),
       );
     if (op === "claim")
