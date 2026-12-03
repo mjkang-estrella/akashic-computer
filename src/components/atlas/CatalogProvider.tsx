@@ -2,8 +2,6 @@
 
 import { createContext, useContext, useMemo, useState, useEffect, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
 import type { ModelEntry } from "@/lib/atlas/models";
 import {
   hydrateCatalogListItems,
@@ -36,8 +34,20 @@ interface CatalogContextValue {
     lastCompletedAuditAt: number | null;
   } | null;
   loading: boolean;
-  /** True while a page's server-rendered entries stand in for the live subscription. */
+  /** True while a page's server-rendered entries stand in for the full catalog list. */
   snapshot: boolean;
+}
+
+interface CachedCatalogPayload {
+  entries: PublishedCatalogSummary[];
+  recentChanges: MaterialChange[];
+  syncedAt: number;
+  revision: string;
+}
+
+interface CachedStatusPayload {
+  syncedAt: number | null;
+  catalogStale: boolean;
 }
 
 const loadingCatalog: CatalogContextValue = {
@@ -53,6 +63,72 @@ const loadingCatalog: CatalogContextValue = {
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
 const SnapshotContext = createContext<CatalogContextValue | null>(null);
+
+// Module-level session caches so client navigations reuse CDN-cached responses with
+// zero redundant fetches and zero live Convex subscriptions on public catalog routes.
+let catalogCache: CachedCatalogPayload | null = null;
+let catalogInflight: Promise<CachedCatalogPayload | null> | null = null;
+const entryCache = new Map<string, PublishedCatalogEntry | null>();
+const entryInflight = new Map<string, Promise<PublishedCatalogEntry | null | undefined>>();
+
+const RETRY_DELAYS_MS = [1_000, 3_000, 6_000];
+
+export function fetchCachedCatalog(): Promise<CachedCatalogPayload | null> {
+  if (catalogCache) return Promise.resolve(catalogCache);
+  if (catalogInflight) return catalogInflight;
+  catalogInflight = (async () => {
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const response = await fetch("/api/catalog");
+        if (response.ok) {
+          const payload = (await response.json()) as CachedCatalogPayload;
+          catalogCache = payload;
+          return payload;
+        }
+      } catch {}
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+      }
+    }
+    return null;
+  })().finally(() => {
+    catalogInflight = null;
+  });
+  return catalogInflight;
+}
+
+export function fetchCachedCatalogEntry(
+  slug: string,
+): Promise<PublishedCatalogEntry | null | undefined> {
+  if (entryCache.has(slug)) return Promise.resolve(entryCache.get(slug) ?? null);
+  const inflight = entryInflight.get(slug);
+  if (inflight) return inflight;
+  const promise = (async () => {
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const response = await fetch(`/api/catalog/${encodeURIComponent(slug)}`);
+        if (response.status === 404) {
+          entryCache.set(slug, null);
+          return null;
+        }
+        if (response.ok) {
+          const body = (await response.json()) as { entry?: PublishedCatalogEntry | null };
+          const entry = body.entry ?? null;
+          entryCache.set(slug, entry);
+          return entry;
+        }
+      } catch {}
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+      }
+    }
+    return undefined;
+  })().finally(() => {
+    entryInflight.delete(slug);
+  });
+  entryInflight.set(slug, promise);
+  return promise;
+}
 
 function absoluteHttpUrl(value: string | undefined): string | null {
   if (!value) return null;
@@ -75,48 +151,90 @@ export function catalogSubscriptions(pathname: string) {
   };
 }
 
+/** Routes that do not receive a full server CatalogSnapshot and need the cached /api/catalog JSON. */
+function needsClientCatalog(pathname: string): boolean {
+  return pathname === "/search" || pathname === "/compare" || pathname.startsWith("/compare/");
+}
+
 function RemoteCatalogProvider({ children }: { children: ReactNode }) {
-  const subscriptions = catalogSubscriptions(usePathname());
-  const [loadedAt, setLoadedAt] = useState(() => Math.floor(Date.now() / 300_000) * 300_000);
+  const pathname = usePathname();
+  const subscriptions = catalogSubscriptions(pathname);
+  const fetchClientList = needsClientCatalog(pathname);
+  const [payload, setPayload] = useState<CachedCatalogPayload | null>(() => catalogCache);
+  const [status, setStatus] = useState<CachedStatusPayload | null>(null);
+
   useEffect(() => {
-    const update = () => setLoadedAt(Math.floor(Date.now() / 300_000) * 300_000);
-    const timer = setInterval(update, 60_000);
-    window.addEventListener("focus", update);
-    return () => { clearInterval(timer); window.removeEventListener("focus", update); };
-  }, []);
-  const result = useQuery(api.catalog.listPublished, subscriptions.list ? {} : "skip");
-  const recentChanges = useQuery(api.intelligence.listRecentChanges, subscriptions.changes ? { limit: 10 } : "skip");
-  const sourceHealth = useQuery(api.catalog.healthSummary, subscriptions.health ? { now: loadedAt } : "skip");
+    if (!fetchClientList || payload) return;
+    let active = true;
+    void fetchCachedCatalog().then((data) => {
+      if (active && data) setPayload(data);
+    });
+    return () => { active = false; };
+  }, [fetchClientList, payload]);
+
+  useEffect(() => {
+    if (!subscriptions.health) return;
+    let active = true;
+    const loadStatus = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetch("/api/catalog/status")
+        .then(async (response) => {
+          if (!response.ok) return;
+          const next = (await response.json()) as CachedStatusPayload;
+          if (active) setStatus(next);
+        })
+        .catch(() => {});
+    };
+    loadStatus();
+    const timer = window.setInterval(loadStatus, 300_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [subscriptions.health]);
+
   const value = useMemo<CatalogContextValue>(() => {
-    if (!result) return loadingCatalog;
-    const hydrated = hydratePublishedEntries(result.entries as PublishedCatalogSummary[]);
+    const health = status
+      ? {
+          level: status.catalogStale ? ("stale" as const) : ("healthy" as const),
+          catalogStale: status.catalogStale,
+          catalogDegraded: false,
+          sourceTotal: 0,
+          freshSourceCount: 0,
+          staleSourceCount: 0,
+          failingSourceCount: 0,
+          retryingSourceCount: 0,
+          staleSources: [],
+          pendingWebhookCount: 0,
+          failedWebhookCount: 0,
+          webhookStale: false,
+          lastCompletedAuditAt: status.syncedAt,
+        }
+      : null;
+    if (!payload) {
+      return {
+        ...loadingCatalog,
+        syncedAt: status?.syncedAt ?? null,
+        health,
+      };
+    }
+    const hydrated = hydratePublishedEntries(payload.entries);
     return {
       ...hydrated,
-      materialChanges: recentChanges ?? hydrated.entries
-        .flatMap((entry) => entry.materialChanges)
-        .sort((left, right) => right.occurredAt - left.occurredAt)
-        .slice(0, 10),
-      revision: result.revision,
-      syncedAt: result.syncedAt,
-      health: sourceHealth ? {
-        level: sourceHealth.level,
-        catalogStale: sourceHealth.level === "stale",
-        catalogDegraded: sourceHealth.level === "degraded",
-        sourceTotal: sourceHealth.sourceTotal,
-        freshSourceCount: sourceHealth.freshSourceCount,
-        staleSourceCount: sourceHealth.staleSourceCount,
-        failingSourceCount: sourceHealth.failingSourceCount,
-        retryingSourceCount: sourceHealth.retryingSourceCount,
-        staleSources: sourceHealth.staleSources,
-        pendingWebhookCount: sourceHealth.pendingWebhookCount,
-        failedWebhookCount: sourceHealth.failedWebhookCount,
-        webhookStale: sourceHealth.webhookStale,
-        lastCompletedAuditAt: sourceHealth.lastCompletedAuditAt,
-      } : null,
+      materialChanges: payload.recentChanges.length > 0
+        ? payload.recentChanges
+        : hydrated.entries
+            .flatMap((entry) => entry.materialChanges)
+            .sort((left, right) => right.occurredAt - left.occurredAt)
+            .slice(0, 10),
+      revision: payload.revision,
+      syncedAt: status?.syncedAt ?? payload.syncedAt,
+      health,
       loading: false,
       snapshot: false,
     };
-  }, [recentChanges, result, sourceHealth]);
+  }, [payload, status]);
+
   return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
 }
 
@@ -140,11 +258,10 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * Server-rendered entries for one page, shown until the live subscription answers. Pages
- * pass only what they render (see CatalogListItem); the shared layout carries none, so a
- * model page's HTML holds its own entry rather than the whole catalog. The revision and
- * sync time stay unresolved because they change on every sync and would make each cached
- * page differ from the last.
+ * Server-rendered entries for one page, served from Next.js ISR cache. Pages pass only
+ * what they render (see CatalogListItem); the shared layout carries none, so a model
+ * page's HTML holds its own entry rather than the whole catalog. The revision and sync
+ * time stay out of static HTML so no-op syncs keep cached pages byte-identical.
  */
 export function CatalogSnapshot({
   children,
@@ -170,22 +287,78 @@ export function CatalogSnapshot({
 export function useCatalog() {
   const live = useContext(CatalogContext);
   const snapshot = useContext(SnapshotContext);
+  const pathname = usePathname();
+  const [fallback, setFallback] = useState<CachedCatalogPayload | null>(() => catalogCache);
+
+  // If a server page could not reach Convex during SSR (so no SnapshotContext was mounted)
+  // on a discovery route, recover by fetching the cached /api/catalog endpoint once.
+  const shouldFallback = !snapshot && live?.loading && catalogSubscriptions(pathname).list && !needsClientCatalog(pathname);
+  useEffect(() => {
+    if (!shouldFallback || fallback) return;
+    let active = true;
+    void fetchCachedCatalog().then((data) => {
+      if (active && data) setFallback(data);
+    });
+    return () => { active = false; };
+  }, [shouldFallback, fallback]);
+
   if (!live) throw new Error("useCatalog must be used inside CatalogProvider");
-  return useMemo(
-    () => (live.loading && snapshot ? { ...snapshot, health: live.health } : live),
-    [live, snapshot],
-  );
+  return useMemo(() => {
+    if (snapshot) {
+      // On ISR-backed routes (/, /models, /benchmarks), prefer the server snapshot directly
+      // and layer in only the lightweight cached status (syncedAt + health) for the hero.
+      return {
+        ...snapshot,
+        syncedAt: live.syncedAt ?? snapshot.syncedAt,
+        health: live.health ?? snapshot.health,
+      };
+    }
+    if (live.loading && fallback) {
+      const hydrated = hydratePublishedEntries(fallback.entries);
+      return {
+        ...hydrated,
+        materialChanges: fallback.recentChanges,
+        revision: fallback.revision,
+        syncedAt: live.syncedAt ?? fallback.syncedAt,
+        health: live.health,
+        loading: false,
+        snapshot: false,
+      };
+    }
+    return live;
+  }, [live, snapshot, fallback]);
 }
 
 export function useCatalogEntry(
   slug: string,
   initial?: PublishedCatalogEntry | null,
 ): ModelEntry | null | undefined {
-  // A live null (removed model) must replace the server snapshot, so only undefined falls back.
-  const live = useQuery(api.catalog.getBySlug, { slug });
-  const result = live === undefined ? initial : live;
+  const [fetched, setFetched] = useState<{ slug: string; entry: PublishedCatalogEntry | null | undefined }>(() => ({
+    slug,
+    entry: entryCache.has(slug) ? entryCache.get(slug) : undefined,
+  }));
+
+  // When the server already supplied an ISR-cached entry, skip client fetching entirely.
+  useEffect(() => {
+    if (initial !== undefined) return;
+    if (entryCache.has(slug)) return;
+    let active = true;
+    void fetchCachedCatalogEntry(slug).then((entry) => {
+      if (active) setFetched({ slug, entry });
+    });
+    return () => { active = false; };
+  }, [slug, initial]);
+
+  const result = initial !== undefined
+    ? initial
+    : fetched.slug === slug
+      ? fetched.entry
+      : entryCache.has(slug)
+        ? entryCache.get(slug)
+        : undefined;
+
   return useMemo(() => {
     if (result === undefined || result === null) return result;
-    return hydratePublishedEntries([result as PublishedCatalogEntry]).entries[0] ?? null;
+    return hydratePublishedEntries([result]).entries[0] ?? null;
   }, [result]);
 }

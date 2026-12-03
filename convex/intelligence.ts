@@ -6,6 +6,7 @@ import { v } from "convex/values";
 import { internalMutation, query, type MutationCtx } from "./_generated/server";
 import { changeDateLabel } from "../src/lib/atlas/intelligence";
 import type { MaterialChange, MaterialChangeType, RunReport } from "../src/lib/atlas/types";
+import type { ModelCategoryId } from "../src/lib/atlas/taxonomy";
 import type { PublishedCatalogEntry } from "../src/lib/atlas/published";
 
 type UnknownRecord = Record<string, unknown>;
@@ -119,9 +120,21 @@ export const listRecentChanges = query({
       .order("desc")
       .take(limit * 5);
     const focused = [];
+    const categoryBySlug = new Map<string, ModelCategoryId | undefined>();
     for (const change of changes) {
-      const entry = await ctx.db.query("catalogEntries").withIndex("by_slug", q => q.eq("slug", change.modelSlug)).unique();
-      if (isFocusedModel(change.modelName, entry?.payload.category)) focused.push(change);
+      let category: ModelCategoryId | undefined;
+      if (categoryBySlug.has(change.modelSlug)) {
+        category = categoryBySlug.get(change.modelSlug);
+      } else {
+        // Read compact catalogSummaries (~1 KB) instead of full catalogEntries (20–50 KB);
+        // fall back to catalogEntries only before summary backfill completes.
+        const summary = await ctx.db.query("catalogSummaries").withIndex("by_slug", q => q.eq("slug", change.modelSlug)).unique();
+        category = summary
+          ? summary.payload.category
+          : (await ctx.db.query("catalogEntries").withIndex("by_slug", q => q.eq("slug", change.modelSlug)).unique())?.payload.category;
+        categoryBySlug.set(change.modelSlug, category);
+      }
+      if (isFocusedModel(change.modelName, category)) focused.push(change);
       if (focused.length === limit) break;
     }
     return focused.map((change) => ({

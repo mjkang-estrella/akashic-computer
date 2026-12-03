@@ -10,7 +10,7 @@ import {
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
-for (const path of ["enroll", "enrollment-status", "heartbeat", "claim", "progress", "client-read", "client-write"]) {
+for (const path of ["enroll", "enrollment-status", "heartbeat", "claim", "poll", "progress", "client-read", "client-write"]) {
   http.route({ path: `/connector/${path}`, method: "POST", handler: connectorHttp });
 }
 

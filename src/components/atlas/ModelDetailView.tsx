@@ -24,7 +24,8 @@ import { disambiguationTags } from "@/lib/atlas/artifactTags";
 import { modelTransitionName } from "@/lib/atlas/motion";
 import type { ContextChoice, RigProfile } from "@/lib/atlas/types";
 import { LexiconHint } from "./LexiconHint";
-import { RunningModelLink } from "../workspace/RunningModelLink";
+import { RunningModelLink, useOnlineDeployments } from "../workspace/RunningModelLink";
+import type { GgufFile } from "@/lib/atlas/ggufFiles";
 import { FamilyLogo } from "./FamilyLogo";
 import { ModelCapabilityCharts } from "./ModelCapabilityCharts";
 import type { CapabilityComparisons } from "@/lib/atlas/capabilityTypes";
@@ -48,6 +49,7 @@ export function resolveModelVariant(variants: string[], selected: string) {
 
 export function ModelDetailView({
   entry,
+  initialGgufFiles,
   capabilityComparisons,
   rig,
   context,
@@ -58,6 +60,7 @@ export function ModelDetailView({
   onLearn,
 }: {
   entry: ModelEntry;
+  initialGgufFiles?: Record<string, GgufFile[]>;
   capabilityComparisons?: CapabilityComparisons;
   rig: RigProfile | null;
   context: ContextChoice;
@@ -95,7 +98,12 @@ export function ModelDetailView({
     : context;
   // The creator's own uploads first, then each group by largest memory (the number shown in each row).
   // A GGUF repository's real files replace its rough estimate once their manifest loads.
-  const filesByRepo = useGgufFiles(artifacts.filter((artifact) => artifact.format.toUpperCase() === "GGUF").map((artifact) => artifact.repo));
+  const filesByRepo = useGgufFiles(
+    artifacts.filter((artifact) => artifact.format.toUpperCase() === "GGUF").map((artifact) => artifact.repo),
+    initialGgufFiles,
+  );
+  // One shared subscription for all artifact rows when signed in with connected workspace.
+  const onlineDeployments = useOnlineDeployments();
   // GGUF files and rows without an exact estimate carry weights only; borrow the KV cache from a
   // sibling artifact of the same variant so every row counts the same memory.
   // Take it from the largest sibling: small draft or adapter repos can share an entry with smaller caches.
@@ -436,7 +444,7 @@ export function ModelDetailView({
                   </div>
                   <div className="min-w-0 pl-11 md:pl-0">
                     <span className="block text-[12.5px] font-semibold">{uploaderDisplay(artifact.repo)}</span>
-                    <RunningModelLink repo={artifact.repo}/>
+                    <RunningModelLink repo={artifact.repo} deployment={onlineDeployments.get(artifact.repo) ?? null}/>
                     {artifact.confidence !== "verified" ? <span className="text-[11px] text-caution">Model link unverified</span> : null}
                   </div>
                   <div className="pl-11 md:pl-0">

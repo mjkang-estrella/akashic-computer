@@ -1,21 +1,44 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import { query, internalMutation, internalAction, type MutationCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { artifactBuildValue } from "./artifactValues";
 import type { ArtifactBuild } from "../src/lib/atlas/artifactBuilds";
 import { clean } from "./catalogReconciliation";
+import { convexValuesEqual } from "./catalogSnapshot";
 
-export async function storeArtifactBuilds(ctx: MutationCtx, modelSlug: string, builds: ArtifactBuild[], now: number) {
+export async function storeArtifactBuilds(
+  ctx: MutationCtx,
+  modelSlug: string,
+  builds: ArtifactBuild[],
+  now: number,
+): Promise<boolean> {
   if (builds.length > 256) throw new Error("Too many artifact builds");
+  const sourceByRepo = new Map<string, Doc<"sourceRepositories"> | null>();
+  let changed = false;
   for (const build of builds) {
-    const source = await ctx.db.query("sourceRepositories").withIndex("by_repo_name", (q) => q.eq("repoName", build.repo)).first();
+    let source = sourceByRepo.get(build.repo);
+    if (source === undefined) {
+      source = await ctx.db.query("sourceRepositories").withIndex("by_repo_name", (q) => q.eq("repoName", build.repo)).first();
+      sourceByRepo.set(build.repo, source);
+    }
     const existing = await ctx.db.query("artifactBuilds").withIndex("by_key", (q) => q.eq("key", build.key)).unique();
+    const fields = clean({ ...build, modelSlug, sourceRepositoryId: source?._id, observedAt: now });
     if (existing) {
-      // Identity repair may reassign the model; never remove the pinned manifest.
-      await ctx.db.patch(existing._id, clean({ ...build, modelSlug, sourceRepositoryId: source?._id, observedAt: now }));
-    } else await ctx.db.insert("artifactBuilds", clean({ ...build, modelSlug, sourceRepositoryId: source?._id, observedAt: now }));
+      const previous = { ...existing, _id: undefined, _creationTime: undefined, observedAt: undefined };
+      const next = { ...fields, _id: undefined, _creationTime: undefined, observedAt: undefined };
+      // Identity repair may reassign the model; skip no-op writes when unchanged.
+      if (!convexValuesEqual(previous, next)) {
+        await ctx.db.patch(existing._id, fields);
+        changed = true;
+      }
+    } else {
+      await ctx.db.insert("artifactBuilds", fields);
+      changed = true;
+    }
   }
+  return changed;
 }
 
 function publicBuild(build: ArtifactBuild): ArtifactBuild {

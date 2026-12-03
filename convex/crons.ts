@@ -10,9 +10,9 @@ crons.daily(
   {},
 );
 
-crons.hourly(
+crons.interval(
   "synchronize official vLLM recipes",
-  { minuteUTC: 15 },
+  { hours: 6 },
   internal.deploymentRecipeSync.syncVllm,
   {},
 );
@@ -27,19 +27,20 @@ crons.daily(
 crons.hourly(
   "check catalog synchronization health",
   { minuteUTC: 10 },
-  internal.health.checkCatalogHealth,
+  internal.health.evaluateCatalogHealth,
+  {},
 );
 
 crons.hourly(
   "revalidate cached catalog list pages",
   { minuteUTC: 45 },
-  internal.siteRevalidation.flush,
+  internal.siteRevalidation.scheduleFlushIfPending,
   { includeListWide: true },
 );
 
 crons.interval(
   "recover stalled catalog webhooks",
-  { minutes: 15 },
+  { minutes: 30 },
   internal.sync.recoverStalledWebhooks,
   {},
 );

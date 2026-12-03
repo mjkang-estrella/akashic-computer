@@ -62,7 +62,7 @@ export function Workspace(p: WorkspaceProps) {
   }, []);
   const connected = (id: string) => {
     const c = p.connectors.find((c) => c.id === id);
-    return !c || (!c.revoked && now - c.lastSeenAt < 60000);
+    return !c || (!c.revoked && now - c.lastSeenAt < 300_000);
   };
   const available = p.deployments.filter(
     (d) => d.status === "online" && connected(d.connectorId),

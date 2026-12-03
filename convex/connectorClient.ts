@@ -11,12 +11,68 @@ export const read = internalQuery({
       v.literal("sessions"),
       v.literal("session"),
       v.literal("job"),
+      v.literal("bundle"),
     ),
     conversationId: v.optional(v.id("conversations")),
     jobId: v.optional(v.id("workspaceJobs")),
   },
   handler: async (ctx, a) => {
     const c = await credentialConnector(ctx, a.credentialHash);
+    const loadOverview = async () => ({
+      connectors: [
+        { id: c._id, name: c.name, lastSeenAt: c.lastSeenAt, revoked: false },
+      ],
+      devices: await ctx.db
+        .query("devices")
+        .withIndex("by_connector", (q) => q.eq("connectorId", c._id))
+        .take(200),
+      deployments: await ctx.db
+        .query("deployments")
+        .withIndex("by_connector", (q) => q.eq("connectorId", c._id))
+        .take(100),
+    });
+    const loadSessions = async () =>
+      ctx.db
+        .query("conversations")
+        .withIndex("by_connector", (q) => q.eq("connectorId", c._id))
+        .order("desc")
+        .take(100);
+    const loadSession = async (conversationId: typeof a.conversationId) => {
+      if (!conversationId) return null;
+      const conversation = await ctx.db.get(conversationId);
+      if (
+        !conversation ||
+        conversation.connectorId !== c._id ||
+        conversation.ownerId !== c.ownerId
+      )
+        throw new Error("Conversation not found");
+      const messages = await ctx.db
+        .query("workspaceMessages")
+        .withIndex("by_conversation", (q) =>
+          q.eq("conversationId", conversation._id),
+        )
+        .order("desc")
+        .take(100);
+      const jobs = await ctx.db
+        .query("workspaceJobs")
+        .withIndex("by_conversation", (q) =>
+          q.eq("conversationId", conversation._id),
+        )
+        .order("desc")
+        .take(30);
+      const progress = await Promise.all(
+        jobs
+          .filter((j) => !terminal(j.status))
+          .map(async (j) => ({
+            jobId: j._id,
+            ...(await ctx.db
+              .query("jobOutput")
+              .withIndex("by_job", (q) => q.eq("jobId", j._id))
+              .unique()),
+          })),
+      );
+      return { conversation, messages: messages.reverse(), jobs, progress };
+    };
     if (a.operation === "job") {
       if (!a.jobId) throw new Error("Job required");
       const j = await ctx.db.get(a.jobId);
@@ -49,60 +105,18 @@ export const read = internalQuery({
         },
       };
     }
-    if (a.operation === "overview")
-      return {
-        connectors: [
-          { id: c._id, name: c.name, lastSeenAt: c.lastSeenAt, revoked: false },
-        ],
-        devices: await ctx.db
-          .query("devices")
-          .withIndex("by_connector", (q) => q.eq("connectorId", c._id))
-          .take(200),
-        deployments: await ctx.db
-          .query("deployments")
-          .withIndex("by_connector", (q) => q.eq("connectorId", c._id))
-          .take(100),
-      };
-    if (a.operation === "sessions")
-      return ctx.db
-        .query("conversations")
-        .withIndex("by_connector", (q) => q.eq("connectorId", c._id))
-        .order("desc")
-        .take(100);
+    if (a.operation === "bundle") {
+      const [overview, sessions, session] = await Promise.all([
+        loadOverview(),
+        loadSessions(),
+        loadSession(a.conversationId),
+      ]);
+      return { overview, sessions, session };
+    }
+    if (a.operation === "overview") return loadOverview();
+    if (a.operation === "sessions") return loadSessions();
     if (!a.conversationId) throw new Error("Conversation required");
-    const conversation = await ctx.db.get(a.conversationId);
-    if (
-      !conversation ||
-      conversation.connectorId !== c._id ||
-      conversation.ownerId !== c.ownerId
-    )
-      throw new Error("Conversation not found");
-    const messages = await ctx.db
-      .query("workspaceMessages")
-      .withIndex("by_conversation", (q) =>
-        q.eq("conversationId", conversation._id),
-      )
-      .order("desc")
-      .take(100);
-    const jobs = await ctx.db
-      .query("workspaceJobs")
-      .withIndex("by_conversation", (q) =>
-        q.eq("conversationId", conversation._id),
-      )
-      .order("desc")
-      .take(30);
-    const progress = await Promise.all(
-      jobs
-        .filter((j) => !terminal(j.status))
-        .map(async (j) => ({
-          jobId: j._id,
-          ...(await ctx.db
-            .query("jobOutput")
-            .withIndex("by_job", (q) => q.eq("jobId", j._id))
-            .unique()),
-        })),
-    );
-    return { conversation, messages: messages.reverse(), jobs, progress };
+    return loadSession(a.conversationId);
   },
 });
 export const write = internalMutation({

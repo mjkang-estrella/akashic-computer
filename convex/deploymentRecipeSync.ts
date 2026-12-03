@@ -1,7 +1,7 @@
 import { patchCatalogEntry } from "./catalogSnapshot";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, type ActionCtx, type MutationCtx } from "./_generated/server";
 import {
   parseVllmRecipe,
   stableHash,
@@ -158,7 +158,7 @@ export const beginSync = internalMutation({
       inserted: 0,
       updated: 0,
       removed: 0,
-      matchedEntries: 0,
+      matchedEntries: state?.matchedEntries ?? 0,
     };
     if (state) await ctx.db.patch(state._id, value);
     else await ctx.db.insert("deploymentRecipeSyncState", value);
@@ -166,29 +166,57 @@ export const beginSync = internalMutation({
   },
 });
 
+async function applyRecipeBatch(
+  ctx: MutationCtx,
+  recipes: ParsedDeploymentRecipe[],
+  now: number,
+) {
+  let inserted = 0;
+  let updated = 0;
+  const affectedRepos = new Set<string>();
+  for (const recipe of recipes) {
+    const existing = await ctx.db
+      .query("deploymentRecipes")
+      .withIndex("by_provider_and_upstream_id", (q) =>
+        q.eq("provider", recipe.provider).eq("upstreamId", recipe.upstreamId))
+      .unique();
+    const value = clean({ ...recipe, available: true, lastSyncedAt: now });
+    if (!existing) {
+      await ctx.db.insert("deploymentRecipes", value);
+      inserted += 1;
+      for (const repo of recipe.artifactRepos) affectedRepos.add(repo.toLowerCase());
+    } else if (existing.contentHash !== recipe.contentHash || !existing.available) {
+      for (const repo of existing.artifactRepos) affectedRepos.add(repo.toLowerCase());
+      for (const repo of recipe.artifactRepos) affectedRepos.add(repo.toLowerCase());
+      await ctx.db.patch(existing._id, value);
+      updated += 1;
+    }
+  }
+  return { inserted, updated, affectedRepos: [...affectedRepos] };
+}
+
 export const upsertRecipeBatch = internalMutation({
   args: { recipes: v.array(parsedDeploymentRecipeValue), now: v.number() },
   returns: v.object({ inserted: v.number(), updated: v.number() }),
   handler: async (ctx, args) => {
-    let inserted = 0;
-    let updated = 0;
-    for (const recipe of args.recipes) {
-      const existing = await ctx.db
-        .query("deploymentRecipes")
-        .withIndex("by_provider_and_upstream_id", (q) =>
-          q.eq("provider", recipe.provider).eq("upstreamId", recipe.upstreamId))
-        .unique();
-      const value = clean({ ...recipe, available: true, lastSyncedAt: args.now });
-      if (!existing) {
-        await ctx.db.insert("deploymentRecipes", value);
-        inserted += 1;
-      } else if (existing.contentHash !== recipe.contentHash || !existing.available) {
-        await ctx.db.patch(existing._id, value);
-        updated += 1;
-      }
-    }
+    const { inserted, updated } = await applyRecipeBatch(
+      ctx,
+      args.recipes as ParsedDeploymentRecipe[],
+      args.now,
+    );
     return { inserted, updated };
   },
+});
+
+export const upsertRecipeBatchWithRepos = internalMutation({
+  args: { recipes: v.array(parsedDeploymentRecipeValue), now: v.number() },
+  returns: v.object({
+    inserted: v.number(),
+    updated: v.number(),
+    affectedRepos: v.array(v.string()),
+  }),
+  handler: async (ctx, args) =>
+    applyRecipeBatch(ctx, args.recipes as ParsedDeploymentRecipe[], args.now),
 });
 
 export const finalizeSync = internalMutation({
@@ -198,6 +226,7 @@ export const finalizeSync = internalMutation({
     recipeIds: v.array(v.string()),
     inserted: v.number(),
     updated: v.number(),
+    affectedRepos: v.optional(v.array(v.string())),
     initialSync: v.boolean(),
     now: v.number(),
   },
@@ -209,10 +238,38 @@ export const finalizeSync = internalMutation({
       .withIndex("by_provider_and_available", (q) => q.eq("provider", args.provider).eq("available", true))
       .take(MAX_RECIPES);
     let removed = 0;
+    const affectedRepos = new Set<string>((args.affectedRepos ?? []).map((repo) => repo.toLowerCase()));
     for (const recipe of providerRecipes) {
-      if (currentIds.has(recipe.upstreamId)) continue;
-      await ctx.db.patch(recipe._id, { available: false, lastSyncedAt: args.now });
-      removed += 1;
+      if (!currentIds.has(recipe.upstreamId)) {
+        await ctx.db.patch(recipe._id, { available: false, lastSyncedAt: args.now });
+        removed += 1;
+        for (const repo of recipe.artifactRepos) affectedRepos.add(repo.toLowerCase());
+      } else if (recipe.lastSyncedAt === args.now) {
+        for (const repo of recipe.artifactRepos) affectedRepos.add(repo.toLowerCase());
+      }
+    }
+
+    const state = await ctx.db
+      .query("deploymentRecipeSyncState")
+      .withIndex("by_provider", (q) => q.eq("provider", args.provider))
+      .unique();
+    if (!state) throw new Error(`${args.provider} recipe sync state disappeared`);
+
+    // Fast path: upstream revision changed (e.g. README/CI/engine commit) without changing
+    // any recipe content or availability — skip scanning catalogEntries altogether.
+    if (!args.initialSync && args.inserted === 0 && args.updated === 0 && removed === 0) {
+      await ctx.db.patch(state._id, {
+        sourceRevision: args.sourceRevision,
+        recipeIds: args.recipeIds,
+        status: "success",
+        completedAt: args.now,
+        lastSuccessAt: args.now,
+        lastError: undefined,
+        inserted: 0,
+        updated: 0,
+        removed: 0,
+      });
+      return { removed: 0, matchedEntries: state.matchedEntries, changedEntries: 0 };
     }
 
     const availableRecipes = (await Promise.all(
@@ -232,8 +289,35 @@ export const finalizeSync = internalMutation({
       }
     }
 
-    const entries = await ctx.db.query("catalogEntries").withIndex("by_updated").take(2_000);
-    let matchedEntries = 0;
+    // Targeted path: when recipes changed after initial sync, locate affected slugs case-
+    // insensitively from compact catalogSnapshotChunks (~200 KB) instead of reading every
+    // full catalogEntries document (~15 MB), then load only the affected entries by slug.
+    const snapshotState = !args.initialSync && affectedRepos.size > 0
+      ? await ctx.db.query("catalogSnapshotState").withIndex("by_key", (q) => q.eq("key", "public")).unique()
+      : null;
+    const useTargeted = Boolean(snapshotState);
+    let entries;
+    if (useTargeted && snapshotState) {
+      const chunks = await ctx.db
+        .query("catalogSnapshotChunks")
+        .withIndex("by_snapshot_and_chunk", (q) => q.eq("snapshotKey", snapshotState.snapshotKey ?? "public"))
+        .take(129);
+      const slugs = new Set<string>();
+      for (const chunk of chunks) {
+        for (const summary of chunk.entries) {
+          if (summary.artifacts.some((artifact) => affectedRepos.has(artifact.repo.toLowerCase()))) {
+            slugs.add(summary.slug);
+          }
+        }
+      }
+      entries = (await Promise.all(
+        [...slugs].map((slug) =>
+          ctx.db.query("catalogEntries").withIndex("by_slug", (q) => q.eq("slug", slug)).unique()),
+      )).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    } else {
+      entries = await ctx.db.query("catalogEntries").withIndex("by_updated").take(2_000);
+    }
+    let matchedEntries = useTargeted ? state.matchedEntries : 0;
     let changedEntries = 0;
     for (const entry of entries) {
       const payload = entry.payload as PublishedCatalogEntry;
@@ -263,8 +347,15 @@ export const finalizeSync = internalMutation({
           variants: recipe.variants,
           artifactRepos: recipe.artifactRepos,
         }));
-      if (matches.some((recipe) => recipe.provider === args.provider)) matchedEntries += 1;
       const previous = payload.deploymentRecipes ?? [];
+      const hadProvider = previous.some((recipe) => recipe.provider === args.provider);
+      const hasProvider = matches.some((recipe) => recipe.provider === args.provider);
+      if (useTargeted) {
+        if (hasProvider && !hadProvider) matchedEntries += 1;
+        else if (!hasProvider && hadProvider) matchedEntries = Math.max(0, matchedEntries - 1);
+      } else if (hasProvider) {
+        matchedEntries += 1;
+      }
       if (equal(previous, matches)) continue;
       const nextPayload = { ...payload, deploymentRecipes: matches };
       await patchCatalogEntry(ctx, entry, { payload: clean(nextPayload) as typeof entry.payload });
@@ -291,11 +382,6 @@ export const finalizeSync = internalMutation({
       }
     }
 
-    const state = await ctx.db
-      .query("deploymentRecipeSyncState")
-      .withIndex("by_provider", (q) => q.eq("provider", args.provider))
-      .unique();
-    if (!state) throw new Error(`${args.provider} recipe sync state disappeared`);
     await ctx.db.patch(state._id, {
       sourceRevision: args.sourceRevision,
       recipeIds: args.recipeIds,
@@ -369,13 +455,15 @@ async function completeSync(
   await ctx.runMutation(internal.deploymentRecipeSync.beginSync, { provider, sourceRevision, now });
   let inserted = 0;
   let updated = 0;
+  const affectedRepos = new Set<string>();
   for (let offset = 0; offset < recipes.length; offset += WRITE_BATCH_SIZE) {
-    const result = await ctx.runMutation(internal.deploymentRecipeSync.upsertRecipeBatch, {
+    const result = await ctx.runMutation(internal.deploymentRecipeSync.upsertRecipeBatchWithRepos, {
       recipes: clean(recipes.slice(offset, offset + WRITE_BATCH_SIZE)),
       now,
     });
     inserted += result.inserted;
     updated += result.updated;
+    for (const repo of result.affectedRepos) affectedRepos.add(repo);
   }
   const final = await ctx.runMutation(internal.deploymentRecipeSync.finalizeSync, {
     provider,
@@ -383,6 +471,7 @@ async function completeSync(
     recipeIds: recipes.map((recipe) => recipe.upstreamId),
     inserted,
     updated,
+    affectedRepos: [...affectedRepos],
     initialSync: !state?.lastSuccessAt,
     now,
   });
@@ -471,10 +560,11 @@ async function syncProvider(
   repository: string,
   force: boolean,
   loader: (sourceRevision: string) => Promise<ParsedDeploymentRecipe[]>,
+  atomPath = "commits/main.atom",
 ): Promise<RecipeSyncResult> {
   let sourceRevision: string | undefined;
   try {
-    const feed = await fetchText(`https://github.com/${repository}/commits/main.atom`);
+    const feed = await fetchText(`https://github.com/${repository}/${atomPath}`);
     sourceRevision = githubRevisionFromAtom(feed) ?? undefined;
     if (!sourceRevision) throw new Error(`GitHub did not return the ${provider} recipe revision`);
     const state: SyncState = await ctx.runQuery(internal.deploymentRecipeSync.getSyncState, { provider });
@@ -510,7 +600,8 @@ export const syncSglang = internalAction({
   args: { force: v.optional(v.boolean()) },
   returns: syncResultValue,
   handler: async (ctx, args): Promise<RecipeSyncResult> =>
-    await syncProvider(ctx, "sglang", SGLANG_REPOSITORY, args.force ?? false, loadSglangRecipes),
+    // Track only docs/ commits in the sglang monorepo so engine-only commits skip re-syncing.
+    await syncProvider(ctx, "sglang", SGLANG_REPOSITORY, args.force ?? false, loadSglangRecipes, "commits/main/docs.atom"),
 });
 
 const providerRunValue = v.object({

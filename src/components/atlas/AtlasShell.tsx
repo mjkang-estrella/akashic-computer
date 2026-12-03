@@ -2,9 +2,8 @@
 
 import { Suspense, createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useQueries } from "convex/react";
-import { api } from "../../../convex/_generated/api";
 import { hydratePublishedEntries, type PublishedCatalogEntry } from "@/lib/atlas/published";
+import { fetchCachedCatalogEntry } from "./CatalogProvider";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -92,16 +91,40 @@ export function AtlasShell({ children }: { children: ReactNode }) {
     }
   };
 
-  // List summaries omit memory and benchmark evidence. Fetch only the selected models.
-  const comparisonQueries = useMemo(() => Object.fromEntries(
-    [...new Set(checkedModels.values())]
-      .map((slug) => [slug, { query: api.catalog.getBySlug, args: { slug } }]),
-  ), [checkedModels]);
-  const comparisonResults = useQueries(comparisonQueries);
+  // List summaries omit memory and benchmark evidence. Fetch only the selected models
+  // through the Next.js/CDN-cached /api/catalog/[slug] endpoint instead of opening live
+  // Convex subscriptions.
+  const selectedSlugs = useMemo(
+    () => [...new Set(checkedModels.values())].filter(Boolean),
+    [checkedModels],
+  );
+  const [comparisonEntries, setComparisonEntries] = useState<Record<string, PublishedCatalogEntry>>({});
+  useEffect(() => {
+    const missing = selectedSlugs.filter((slug) => !comparisonEntries[slug]);
+    if (missing.length === 0) return;
+    let active = true;
+    void Promise.all(
+      missing.map(async (slug) => [slug, await fetchCachedCatalogEntry(slug)] as const),
+    ).then((pairs) => {
+      if (!active) return;
+      setComparisonEntries((current) => {
+        const next = { ...current };
+        let changed = false;
+        for (const [slug, entry] of pairs) {
+          if (entry && !next[slug]) {
+            next[slug] = entry;
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    });
+    return () => { active = false; };
+  }, [selectedSlugs, comparisonEntries]);
   const checkedArtifacts = useMemo(() => {
-    const details = Object.values(comparisonResults).filter((value): value is PublishedCatalogEntry =>
-      Boolean(value) && !(value instanceof Error),
-    );
+    const details = selectedSlugs
+      .map((slug) => comparisonEntries[slug])
+      .filter((value): value is PublishedCatalogEntry => Boolean(value));
     const artifacts = new Map(
       hydratePublishedEntries(details).entries.flatMap((entry) => entry.artifacts).map((artifact) => [artifact.repo, artifact]),
     );
@@ -109,7 +132,7 @@ export function AtlasShell({ children }: { children: ReactNode }) {
       const artifact = artifacts.get(repo);
       return artifact ? [artifact] : [];
     });
-  }, [checked, comparisonResults]);
+  }, [checked, selectedSlugs, comparisonEntries]);
 
   const toggleChecked = useCallback((repo: string, on: boolean, slug: string) => {
     setCheckedModels((current) => {

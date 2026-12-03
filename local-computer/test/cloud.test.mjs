@@ -4,8 +4,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.mjs";
-import { CloudRelay, cloudCall } from "../src/cloud.mjs";
-function setup(t, request) {
+import {
+  CloudRelay,
+  PROGRESS_KEEPALIVE_MS,
+  cloudCall,
+  deriveCloudUrl,
+} from "../src/cloud.mjs";
+import { Service } from "../src/service.mjs";
+
+function setup(t, request, extraOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), "akashic-cloud-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(dir);
@@ -28,7 +35,7 @@ function setup(t, request) {
     fleet,
     runner,
     {},
-    { request, paired: () => true },
+    { request, paired: () => true, subscribeWorkSignal: false, ...extraOptions },
   );
   relay.lastHeartbeat = Date.now();
   return { store, runner, relay };
@@ -48,10 +55,10 @@ const claim = {
 };
 test("cloud dispatch persists identity before starting and does not duplicate on reconnect", async (t) => {
   let claims = 0;
-  const { store, relay, runner } = setup(t, async (op) => {
-    if (op === "claim") {
+  const { store, relay, runner } = setup(t, async (op, args) => {
+    if (op === "poll" && args.canClaim) {
       claims++;
-      return claim;
+      return { connectorId: "connector", claim };
     }
     return { status: "running" };
   });
@@ -68,8 +75,8 @@ test("ambiguous cloud lease without local receipt is interrupted, never replayed
   const calls = [];
   const { relay, runner } = setup(t, async (op, args) => {
     calls.push({ op, args });
-    return op === "claim"
-      ? { ...claim, reconcile: true }
+    return op === "poll"
+      ? { connectorId: "connector", claim: { ...claim, reconcile: true } }
       : { status: "interrupted" };
   });
   await relay.tick();
@@ -78,7 +85,9 @@ test("ambiguous cloud lease without local receipt is interrupted, never replayed
 });
 test("cloud cancellation is propagated to active local job", async (t) => {
   const { store, relay } = setup(t, async (op) =>
-    op === "claim" ? claim : { status: "cancelling" },
+    op === "poll"
+      ? { connectorId: "connector", claim }
+      : { status: "cancelling" },
   );
   await relay.tick();
   assert.equal(store.data.jobs[0].status, "cancelled");
@@ -111,7 +120,7 @@ test("a native local job blocks cloud claims until the shared runner is free", a
   let called = 0;
   const { relay, runner } = setup(t, async () => {
     called++;
-    return claim;
+    return { connectorId: "connector", claim };
   });
   runner.active = { id: "native" };
   await relay.tick();
@@ -124,14 +133,17 @@ test("unchanged inventories become presence-only heartbeats and failures retry i
   const { relay, runner } = setup(t, async (op, args) => {
     calls.push({ op, args });
     if (fail) throw new Error("offline");
-    return { connectorId: "connector" };
+    return { connectorId: "connector", claim: null };
   });
   runner.active = { id: "local" };
   relay.lastHeartbeat = 0;
   await relay.tick();
+  assert.equal(calls[0].op, "poll");
+  assert.equal(calls[0].args.includeHeartbeat, true);
   assert.ok(calls[0].args.deployments);
   relay.lastHeartbeat = 0;
   await relay.tick();
+  assert.equal(calls[1].args.includeHeartbeat, true);
   assert.equal(calls[1].args.deployments, undefined);
   assert.equal(calls[1].args.devices, undefined);
   relay.fleet.models = async () => ({ status: "online", models: [{ id: "changed" }] });
@@ -142,6 +154,157 @@ test("unchanged inventories become presence-only heartbeats and failures retry i
   relay.nextAttempt = 0;
   await relay.tick();
   assert.equal(calls.at(-1).args.deployments[0].model, "changed");
+});
+
+test("WebSocket work signal skips idle claim polling and wakes immediately on queued work", async (t) => {
+  const calls = [];
+  let triggerSignal = null;
+  let triggerConnected = null;
+  let closed = false;
+  const { relay, runner } = setup(
+    t,
+    async (op, args) => {
+      calls.push({ op, args });
+      return {
+        connectorId: "connector",
+        claim: calls.length === 1 ? claim : null,
+      };
+    },
+    {
+      paired: () => ({
+        site: "https://example.convex.site",
+        token: "a".repeat(64),
+        connectorId: "connector",
+      }),
+      subscribeWorkSignal: ({ cloudUrl, signalHash, onSignal, onConnectedChange }) => {
+        assert.equal(cloudUrl, "https://example.convex.cloud");
+        assert.match(signalHash, /^[a-f0-9]{64}$/);
+        triggerSignal = onSignal;
+        triggerConnected = onConnectedChange;
+        return () => {
+          closed = true;
+        };
+      },
+    },
+  );
+  relay.ensureSignalSubscription();
+  relay.signalConnected = true;
+  // Idle ticks between heartbeats make zero HTTP calls when the WebSocket signal is connected.
+  await relay.tick();
+  await relay.tick();
+  assert.equal(calls.length, 0);
+
+  // Incoming work signal wakes the relay immediately, claims in one poll, and reports progress.
+  triggerSignal("cloud-job||");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].op, "poll");
+  assert.equal(calls[0].args.canClaim, true);
+  assert.equal(calls[1].op, "progress");
+  assert.equal(runner.wakes, 1);
+
+  relay.stop();
+  assert.equal(closed, true);
+  assert.equal(typeof triggerConnected, "function");
+});
+
+test("in-flight work signal during poll is preserved and 401 suppresses WebSocket reconnect loop", async (t) => {
+  let subscribeCount = 0;
+  let triggerSignal = null;
+  let resolveFirstPoll = null;
+  let pollCount = 0;
+  const { relay } = setup(
+    t,
+    async (op) => {
+      if (op === "poll") {
+        pollCount++;
+        if (pollCount === 1) {
+          return await new Promise((resolve) => {
+            resolveFirstPoll = () => resolve({ connectorId: "connector", claim: null });
+          });
+        }
+        const e = new Error("revoked");
+        e.status = 401;
+        throw e;
+      }
+      return { status: "running" };
+    },
+    {
+      paired: () => ({
+        site: "https://example.convex.site",
+        token: "c".repeat(64),
+        connectorId: "connector",
+      }),
+      subscribeWorkSignal: ({ onSignal }) => {
+        subscribeCount++;
+        triggerSignal = onSignal;
+        return () => {};
+      },
+    },
+  );
+  relay.ensureSignalSubscription();
+  relay.signalConnected = true;
+  relay.workSignaled = true;
+  const firstTick = relay.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  // Signal arrives while poll #1 is still in flight; it must trigger poll #2 after #1 resolves.
+  triggerSignal("job-2||");
+  resolveFirstPoll();
+  await firstTick;
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(pollCount, 2);
+  assert.equal(subscribeCount, 1);
+  // After HTTP 401 on poll #2, subsequent ticks must not reopen the WebSocket for the same revoked credential.
+  relay.nextAttempt = 0;
+  await relay.tick();
+  assert.equal(subscribeCount, 1);
+});
+
+test("heartbeat and claim combine into one poll call when both are due", async (t) => {
+  const calls = [];
+  const { relay } = setup(t, async (op, args) => {
+    calls.push({ op, args });
+    return { connectorId: "connector", claim: null };
+  });
+  relay.lastHeartbeat = 0;
+  relay.lastClaim = 0;
+  await relay.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].op, "poll");
+  assert.equal(calls[0].args.includeHeartbeat, true);
+  assert.equal(calls[0].args.canClaim, true);
+});
+
+test("deriveCloudUrl maps .convex.site to .convex.cloud and honors explicit cloudUrl", () => {
+  assert.equal(
+    deriveCloudUrl({ site: "https://artful-nightingale-491.convex.site" }),
+    "https://artful-nightingale-491.convex.cloud",
+  );
+  assert.equal(
+    deriveCloudUrl(
+      { site: "https://custom.example.com" },
+      { cloudUrl: "https://explicit.convex.cloud" },
+    ),
+    "https://explicit.convex.cloud",
+  );
+  assert.equal(deriveCloudUrl({ site: "https://custom.example.com" }), null);
+});
+
+test("account_bundle forwards a single bundled client-read operation", async (t) => {
+  const calls = [];
+  const dir = mkdtempSync(join(tmpdir(), "akashic-bundle-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = new Service(new Store(dir), {}, {}, {}, {
+    paired: () => ({ site: "https://example.convex.site" }),
+    request: async (op, args) => {
+      calls.push({ op, args });
+      return { overview: { connectors: [], devices: [], deployments: [] }, sessions: [], session: null };
+    },
+  });
+  await service.call("account_bundle", { id: "conv-1" });
+  assert.deepEqual(calls, [
+    { op: "client-read", args: { operation: "bundle", conversationId: "conv-1" } },
+  ]);
 });
 
 test("progress batches changed text, omits unchanged output on keepalive, and flushes completion", async (t) => {
@@ -161,7 +324,7 @@ test("progress batches changed text, omits unchanged output on keepalive, and fl
   relay.reported.get(job.id).at -= 2000;
   await relay.report(job);
   assert.equal(calls[1].args.content, "first second");
-  relay.reported.get(job.id).at -= 5000;
+  relay.reported.get(job.id).at -= PROGRESS_KEEPALIVE_MS;
   await relay.report(job);
   assert.equal(calls[2].args.content, undefined);
   assert.equal(calls[2].args.events, undefined);
@@ -195,7 +358,7 @@ test("a host without a state still reports a status the cloud accepts", async (t
   const calls = [];
   const { relay, runner } = setup(t, async (op, args) => {
     calls.push({ op, args });
-    return { connectorId: "connector" };
+    return { connectorId: "connector", claim: null };
   });
   runner.active = { id: "local" };
   relay.fleet.snapshot = async () => ({
@@ -227,9 +390,9 @@ test("an oversized output is trimmed, and never reported as a complete answer", 
 test("a pause is logged once, and again when the same error returns after a recovery", async (t) => {
   const log = t.mock.method(console, "error", () => {});
   let fail = true;
-  const { relay } = setup(t, async (op) => {
+  const { relay } = setup(t, async () => {
     if (fail) throw new Error("offline");
-    return op === "claim" ? null : { connectorId: "connector" };
+    return { connectorId: "connector", claim: null };
   });
   const attempt = async () => {
     relay.lastHeartbeat = 0;
