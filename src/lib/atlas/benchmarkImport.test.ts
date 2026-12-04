@@ -18,7 +18,7 @@ describe("local handoff adapter", () => {
     expect(reports).toHaveLength(10);
     expect(reports.flatMap((r) => r.trials!)).toHaveLength(28);
     expect(reports.map(decodeMedian)).toEqual(speeds);
-    expect(reports[2].trials![0]).toMatchObject({ promptTokens: 43225, prefillSeconds: 57.4154, finishReason: "length" });
+    expect(reports[2].trials![0]).toMatchObject({ promptTokens: 43225, prefillTps: 752.8468, prefillSeconds: 57.4154, finishReason: "length" });
     expect(reports[8].deployment!.settings).toMatchObject({ draftMax: 2, thinking: "on", temperature: 1 });
     expect(reports[1].memory![0]).toMatchObject({ kind: "snapshot", scope: "system", bytes: 54735187968 });
     expect(reports.filter((r) => r.memory)).toHaveLength(1);

@@ -1,6 +1,6 @@
 # Akashic Computer companion
 
-The companion connects the public catalog and account workspace at akashic.computer to the user's LAN fleet. The existing internal package/plugin ID stays `akashic-local` so installed clients and stored conversations remain compatible.
+Connects the public catalog and account workspace at akashic.computer to your LAN fleet. The package and plugin ID stays `akashic-local` so installed clients and stored conversations keep working.
 
 ## Install and run
 
@@ -13,9 +13,9 @@ npm run setup -- --fleet /absolute/path/to/fleet --endpoint http://YOUR-LAN-HOST
 npm start
 ```
 
-Do not run setup again for an existing installation. Open `http://127.0.0.1:4310` and use the token in `~/.local/share/akashic-local/token`. The controller binds loopback, keeps normal SSH host-key validation, and uses only enrolled inventory targets. Private configuration, logs, and conversations stay in that directory.
+Do not run setup again for an existing installation. Open `http://127.0.0.1:4310` and use the token in `~/.local/share/akashic-local/token`. Private configuration, logs and conversations stay in that directory.
 
-For persistent operation on macOS, stop a manually started controller after its jobs finish, then run `npm run install:service`. The user LaunchAgent is `computer.akashic.local`; it runs the controller at login. To stop it without deleting data:
+On macOS, stop a manually started controller after its jobs finish, then run `npm run install:service`. The LaunchAgent `computer.akashic.local` runs the controller at login. To stop it without deleting data:
 
 ```sh
 launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/computer.akashic.local.plist
@@ -23,11 +23,9 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/computer.akashic.local.pli
 
 ## Connect your account
 
-Sign into `https://akashic.computer/computers` with the configured owner's GitHub account. Create an enrollment code, run the displayed `npm run connect -- --site … --code …` command in this directory, and confirm the computer name on the website. The CLI writes the connector credential to `cloud.json` with owner-only permissions. No SSH keys or model endpoint credentials are uploaded.
+Sign into `https://akashic.computer/computers`, create an enrollment code, run the displayed `npm run connect -- --site … --code …` command here, and confirm the computer name on the website.
 
-Select **Account · this controller** in the companion or plugin to use the same conversations and job records as the website. **Device only** retains the existing local workflow. Old transcripts are never automatically uploaded.
-
-Account mode sends prompts, answers, bounded progress, and device metadata through Convex. The local model still performs every inference call. MCP App interactions also pass through the host application; this is not a promise of offline operation or zero host telemetry. Sharing a selected answer explicitly sends it to ChatGPT.
+Choose **Account · this controller** to share conversations and jobs with the website, or **Device only** to keep working locally. Account mode sends prompts, answers, bounded progress and device metadata through Convex; the local model still performs every inference call. MCP App traffic also passes through its host application, so this is not a promise of offline operation or zero host telemetry. Sharing a selected answer sends it to ChatGPT.
 
 ## Desktop plugin
 
@@ -38,39 +36,24 @@ codex plugin marketplace add ~/.local/share/akashic-local/marketplace
 codex plugin add akashic-local@akashic-personal
 ```
 
-The displayed name is **Akashic Computer**. Open a fresh local chat if tools do not refresh, enable the plugin, and ask to open Akashic Computer. The package contains a self-contained stdio server and the same React workspace used by the website. The desktop companion must be running. It can run as a client of an always-on Linux controller.
-
-Model-facing operations remain `open_workspace`, `delegate_task`, `get_task_status`, and `get_task_result`. Delegation remains device-only on a controller. In client mode, it submits account jobs to the remote controller and returns an opaque `cloud:` job ID; status and result tools accept both old local IDs and new account IDs. App-only account operations use connector-scoped cloud records. UI interaction never automatically requests ChatGPT reasoning or updates its model context.
+The plugin appears as **Akashic Computer**. Open a fresh local chat if its tools do not refresh, enable the plugin, and ask to open Akashic Computer. The desktop companion must be running; it can be a client of an always-on Linux controller.
 
 ## Always-on Linux controller
 
-Node 22+, Python 3, SSH access to the enrolled machines, and outbound HTTPS to Convex are required. `npm run build` also produces `dist/controller.cjs`, which runs without an on-device npm install. Keep the other `dist` files beside it for the loopback UI. Copy the fleet inventory and apply the same private `hostOverrides`.
+Needs Node 22+, Python 3, SSH access to the enrolled machines and outbound HTTPS to Convex. `npm run build` produces `dist/controller.cjs`, which runs without an on-device npm install; keep the other `dist` files beside it. Copy the fleet inventory and apply the same private `hostOverrides`.
 
-Set `controllerDeviceId` to the inventory ID, `controllerName` to the displayed account name, and `relayEnabled: true` in the Linux controller's private config. Run `npm run install:service` to create and start `akashic-computer.service` in the user's systemd manager. User lingering must already be enabled for operation after logout and at boot. The installer reports the administrator command if it is missing. `--write-only` prepares the unit without starting it.
+In the controller's private `config.json`, set `controllerDeviceId` to the inventory ID and `controllerName` to the name the account should show. Run `npm run install:service` to create and start `akashic-computer.service` as a user unit (`--write-only` prepares the unit without starting it). User lingering must already be enabled; the installer prints the administrator command if it is not.
 
-A Mac with `relayEnabled: false` becomes a client. It does not inspect LAN devices, claim jobs, or start inference. The panel defaults to Account; Device-only history remains readable. Delegation uses the same account relay as the website. Keep its existing local state and plugin identifier.
+A Mac with `relayEnabled: false` becomes a client of that controller. Keep its local state and plugin identifier.
 
-When moving an existing connection, stop the old relay before copying `cloud.json` and the cloud execution receipts from `state.json`. Keep the same connector identity to preserve account conversations. Never run two relays with the same credential. Existing SSH keys and endpoint secrets stay on their original machines; provision access separately if the destination does not already have it. See the [Zima migration record](../docs/zima-controller.md) for deployment and rollback.
+**Moving a connection.** Stop the old relay before copying `cloud.json` and the cloud execution receipts from `state.json`, and keep the same connector identity so account conversations survive. Never run two relays with the same credential. SSH keys and endpoint secrets stay on their original machines; provision access separately. The [Zima controller notes](../docs/zima-controller.md) record one such move and its rollback.
 
-## Safety and recovery
+## Private configuration
 
-- One inference job runs per controller across local and account work.
-- The local agent can list devices, inspect read-only health, and list models. It cannot execute arbitrary shell commands, install models, or change services.
-- Maximum six model rounds, six tool calls per round, and 8192 output tokens. The UI always uses the maximum 8192-token budget.
-- Last 12 non-partial messages, bounded to 48,000 characters, form context. Inference requests time out after three minutes.
-- Local state uses atomic file replacement and retains partial output. Restarted jobs become interrupted; they are not replayed automatically.
-- Cloud job IDs are durable idempotency keys. Reconnect reconciles prior receipts before claiming work. An unknown execution is interrupted, not repeated.
-- Cancellation closes the inference request; resource release depends on the runtime honoring disconnects.
-- A revoked credential stops further cloud access. Revocation cannot reach a disconnected controller until it reconnects.
+`config.json` supports `hostOverrides`, an optional `artifactRepo` mapping the configured model to a catalog artifact, and `apiKeyEnv`, the name of an environment variable holding an inference endpoint key. Mark a retired node `state: "retired"` with `ssh_alias: null`.
 
-Private `config.json` supports `hostOverrides` and an optional `artifactRepo` mapping for the configured model. Mark retired nodes as `state: "retired"` with `ssh_alias: null`. A planned or retired machine never receives an SSH probe. `apiKeyEnv` names an environment variable for authenticated inference endpoints; its value remains local.
+## Limits worth knowing
 
-## Verification
-
-```sh
-npm run typecheck
-npm test
-npm run build
-```
-
-See [connected workspace operations](../docs/connected-workspace.md) for authentication configuration, rollout, and rollback. Tests cover protocol fragmentation, quotas, cancellation, idempotence, offline endpoints, connector reconnects, and preservation of unrelated local jobs.
+- Cancellation closes the inference request; whether memory is released depends on the runtime honoring disconnects.
+- Revoking a credential cannot reach a disconnected controller until it reconnects.
+- A job interrupted by a restart is reported as interrupted, never replayed.

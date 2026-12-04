@@ -8,6 +8,7 @@ import { insertCatalogEntry, patchCatalogEntry } from "./catalogSnapshot";
 import { upsertMaterialChange } from "./intelligence";
 import { publishableEntry } from "../src/lib/atlas/published";
 import { CATALOG_FIXTURES } from "../test/catalogFixture";
+import { expectCatalogSummariesConsistent } from "../test/catalogInvariants";
 
 const modules = import.meta.glob("./**/*.*s");
 const base = publishableEntry(CATALOG_FIXTURES[0]);
@@ -74,7 +75,7 @@ describe("site revalidation", () => {
     expect(await queuedTags(t)).toEqual([`catalog:model:${base.slug}`]);
   });
 
-  it("queues the changes tag for a new material change", async () => {
+  it("queues the changes tag for a new material change and ignores a replay of its key", async () => {
     const t = convexTest(schema, modules);
     await seed(t);
     await t.run(async (ctx) => {
@@ -83,8 +84,14 @@ describe("site revalidation", () => {
         occurredAt: 5, title: "Artifact added", summary: "Added.", sourceLabel: "Hugging Face", sourceUrls: [],
       };
       expect(await upsertMaterialChange(ctx, change, 5)).toBe(true);
+      // A replay with the same key records nothing more.
+      expect(await upsertMaterialChange(ctx, { ...change, title: "Replayed" }, 6)).toBe(false);
+      expect((await ctx.db.query("materialChanges").collect()).map((row) => row.title)).toEqual(["Artifact added"]);
+      expect((await ctx.db.query("catalogEntries").first())!.payload.materialChanges?.map((item) => item.title))
+        .toEqual(["Artifact added"]);
     });
     expect(await queuedTags(t)).toEqual(["catalog:changes", `catalog:model:${base.slug}`]);
+    await expectCatalogSummariesConsistent(t);
   });
 
   it("posts model tags promptly, list-wide tags hourly, and keeps tags after a failure", async () => {

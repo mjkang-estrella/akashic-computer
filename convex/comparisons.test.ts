@@ -5,7 +5,11 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { publishableEntry } from "../src/lib/atlas/published";
 import { QWEN_ENTRY } from "../test/catalogFixture";
-import { fixtureBuild, fixtureReport, fixtureDeployment } from "../test/deploymentFixture";
+import { fixtureBuild, fixtureReport, fixtureDeployment, fixtureFidelity } from "../test/deploymentFixture";
+import { artifactBuildKey } from "../src/lib/atlas/artifactBuilds";
+import { publicationProjection } from "../src/lib/atlas/evidence";
+import * as comparisons from "./comparisons";
+import * as evidence from "./evidence";
 const modules = import.meta.glob("./**/*.*s");
 beforeEach(() => { vi.stubEnv("WORKSPACE_ACCESS_MODE", "github"); vi.stubEnv("ALLOWED_GITHUB_USER_ID", "1"); });
 async function setup() {
@@ -109,5 +113,80 @@ describe("multi-user deployment decisions", () => {
     await t.run(async (ctx) => { await ctx.db.patch(ids.account, { status: "suspended" }); });
     await expect(a.query(api.comparisons.profiles, {})).rejects.toThrow("not allowed");
     await expect(t.mutation(internal.connector.heartbeat, { credentialHash: "a".repeat(64), devices: [], deployments: [] })).rejects.toThrow("not allowed");
+  });
+  it.each([
+    ["an unrecorded revision", { buildKey: artifactBuildKey(fixtureBuild.repo, "e".repeat(40), "model-Q8_0.gguf") }],
+    ["another repository's file", { artifactRepo: "AesSedai/example" }],
+  ])("does not attach exact evidence to %s", async (_, change) => {
+    const { a } = await setup();
+    await expect(a.mutation(api.evidence.importBatch, { json: JSON.stringify({ ...fixtureFidelity, ...change }) })).rejects.toThrow("pinned catalog build");
+    expect((await a.mutation(api.evidence.importBatch, { json: JSON.stringify(fixtureFidelity) })).inserted).toBe(1);
+  });
+  it("lets two accounts import the same report ID as separate records", async () => {
+    const { a, b } = await setup();
+    const json = JSON.stringify(fixtureReport), list = { paginationOpts: { numItems: 10, cursor: null } };
+    const first = await a.mutation(api.evidence.importBatch, { json }), second = await b.mutation(api.evidence.importBatch, { json });
+    expect([first.inserted, second.inserted]).toEqual([1, 1]);
+    expect(first.reportIds[0]).not.toBe(second.reportIds[0]);
+    expect((await a.query(api.evidence.listMine, list)).page.map((r) => r.reportId)).toEqual(first.reportIds);
+    expect((await b.query(api.evidence.listMine, list)).page.map((r) => r.reportId)).toEqual(second.reportIds);
+  });
+  it("never accepts a caller-supplied owner on a public function", () => {
+    type Registered = { isPublic?: true; exportArgs(): string };
+    const publicArgs = [comparisons, evidence].flatMap((module) => Object.entries(module) as unknown as [string, Registered][])
+      .flatMap(([name, fn]) => fn.isPublic ? [[name, Object.keys(JSON.parse(fn.exportArgs()).value)] as const] : []);
+    expect(publicArgs.map(([name]) => name)).toEqual(expect.arrayContaining(["save", "saveComputer", "importBatch", "listMine", "publish"]));
+    for (const [name, keys] of publicArgs)
+      expect(keys.filter((key) => /owner|user|account/i.test(key)), name).toEqual([]);
+  });
+  it("publishes exactly the projection the owner was shown when consenting", async () => {
+    const { t, a, b } = await setup();
+    const reportId = (await b.mutation(api.evidence.importBatch, { json: JSON.stringify(fixtureReport) })).reportIds[0];
+    const shown = await b.mutation(api.evidence.consentToPublication, { reportId });
+    expect(shown).toEqual(publicationProjection({ ...fixtureReport, id: reportId }));
+    await a.mutation(api.evidence.publish, { reportId });
+    const published = await t.query(api.evidence.listPublic, { buildKey: fixtureBuild.key, paginationOpts: { numItems: 10, cursor: null } });
+    expect(published.page[0].evidence).toEqual(shown);
+  });
+  it("allows the tenth inserting import of the hour and rejects the eleventh", async () => {
+    const { t, a, ids } = await setup();
+    await t.run(async (ctx) => { await ctx.db.insert("accountLimits", { ownerId: ids.a, kind: "imports", windowStart: Date.now(), count: 9 }); });
+    expect((await a.mutation(api.evidence.importBatch, { json: JSON.stringify(fixtureReport) })).inserted).toBe(1);
+    expect((await a.mutation(api.evidence.importBatch, { json: JSON.stringify(fixtureReport) })).unchanged).toBe(1);
+    await expect(a.mutation(api.evidence.importBatch, { json: JSON.stringify(fixtureFidelity) })).rejects.toThrow("Hourly imports limit");
+  });
+  it("allows 100 saved records of each type and rejects the next", async () => {
+    const { t, a, ids } = await setup();
+    const computer = fixtureDeployment.computer, workload = fixtureDeployment.workload;
+    const value = { name: "Choice", configurations: [fixtureDeployment], rationale: "", evidenceIds: [] };
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 99; i++) {
+        await ctx.db.insert("computerProfiles", { ownerId: ids.a, profile: computer, updatedAt: 0 });
+        await ctx.db.insert("workloadProfiles", { ownerId: ids.a, profile: workload, updatedAt: 0 });
+        await ctx.db.insert("comparisons", { ownerId: ids.a, value, updatedAt: 0 });
+      }
+    });
+    for (const save of [() => a.mutation(api.comparisons.saveComputer, { profile: computer }),
+      () => a.mutation(api.comparisons.saveWorkload, { profile: workload }), () => a.mutation(api.comparisons.save, { value })]) {
+      await save();
+      await expect(save()).rejects.toThrow("Limit of 100 saved");
+    }
+  });
+  it("allows the 120th saved-record write of the hour and rejects the next, for new records and edits", async () => {
+    const { t, a, ids } = await setup();
+    const computer = fixtureDeployment.computer, workload = fixtureDeployment.workload;
+    const value = { name: "Choice", configurations: [fixtureDeployment], rationale: "", evidenceIds: [] };
+    const bucket = await t.run((ctx) => ctx.db.insert("accountLimits", { ownerId: ids.a, kind: "saved records", windowStart: Date.now(), count: 0 }));
+    const computerId = await a.mutation(api.comparisons.saveComputer, { profile: computer });
+    const workloadId = await a.mutation(api.comparisons.saveWorkload, { profile: workload });
+    const comparisonId = await a.mutation(api.comparisons.save, { value });
+    for (const write of [() => a.mutation(api.comparisons.saveComputer, { profile: computer }),
+      () => a.mutation(api.comparisons.saveComputer, { id: computerId, profile: computer }),
+      () => a.mutation(api.comparisons.saveWorkload, { id: workloadId, profile: workload }),
+      () => a.mutation(api.comparisons.save, { id: comparisonId, value })]) {
+      await t.run(async (ctx) => { await ctx.db.patch(bucket, { count: 119 }); });
+      await write();
+      await expect(write()).rejects.toThrow("Hourly saved records limit");
+    }
   });
 });

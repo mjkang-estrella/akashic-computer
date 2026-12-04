@@ -5,9 +5,9 @@ import { useConvexAuth, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { connectedWorkspaceEnabled } from "../AccountControl";
 import { hasConvex } from "../AppProviders";
+import { CONNECTOR_FRESHNESS_MS, isConnectorFresh } from "./connectorFreshness";
 
-// Matches 150s controller heartbeat with 2x tolerance so one delayed heartbeat never flaps offline.
-export const CONNECTOR_FRESHNESS_MS = 300_000;
+export { CONNECTOR_FRESHNESS_MS };
 
 export interface OnlineDeployment {
   id: string;
@@ -45,7 +45,7 @@ function RunningModelBadge({ result }: { result: OnlineDeployment | null | undef
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => { clearTimeout(initial); clearInterval(timer); };
   }, [hasResult]);
-  return result && now - result.lastSeenAt < CONNECTOR_FRESHNESS_MS ? (
+  return result && isConnectorFresh(result.lastSeenAt, now) ? (
     <Link
       href={`/workspace?deployment=${result.id}`}
       className="inline-block rounded-[7px] border border-line px-3 py-2 text-[13px] font-semibold"

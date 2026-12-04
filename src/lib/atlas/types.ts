@@ -155,7 +155,8 @@ export interface RigProfile {
 /** Tokens of context per request, or the model's native maximum. */
 export type ContextChoice = number | "native";
 
-export type FitLevel = "runs" | "tight" | "no" | "unset";
+/** No level confirms that an artifact runs: a memory budget cannot establish runtime fit. */
+export type FitLevel = "tight" | "no" | "unset";
 
 export type MaterialChangeType =
   | "model_published"

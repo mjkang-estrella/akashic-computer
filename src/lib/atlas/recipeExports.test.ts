@@ -76,4 +76,11 @@ describe("pinned exports", () => {
     expect(files["launch.sh"]).toContain("'--ctx-size' '262144'");
     expect(JSON.parse(files["manifest.json"]).exercisedInputTokens).toBe(43225);
   });
+  it("multiplies the exported total context by concurrency", () => {
+    const files = exportRecipe({ ...deployment, settings: { ...deployment.settings, contextTokens: 131072, concurrency: 2 } }, fixtureBuild);
+    expect(files["launch.sh"]).toContain("'--ctx-size' '262144' '--parallel' '2'");
+  });
+  it.each([undefined, "cuda0"])("refuses to export with runtime device %s", (device) => {
+    expect(() => exportRecipe({ ...deployment, settings: { ...deployment.settings, device } }, fixtureBuild)).toThrow("runtime device");
+  });
 });

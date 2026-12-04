@@ -3,6 +3,8 @@ import { convexTest } from "convex-test";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
+import type { FunctionReference } from "convex/server";
+import * as workspace from "./workspace";
 const modules = import.meta.glob("./**/*.*s");
 beforeEach(() => { vi.stubEnv("ALLOWED_GITHUB_USER_ID", "54899956"); vi.stubEnv("WORKSPACE_ACCESS_MODE", "github"); });
 async function setup() {
@@ -68,6 +70,17 @@ describe("account workspace", () => {
       for (const connector of connectors) await ctx.db.patch(connector._id, { revokedAt: 3 });
     });
     expect(await owner.query(api.workspace.runningDeployment, { repo: "Qwen/model" })).toBeNull();
+  });
+  it("offers no running deployment for another repository or one that is not online", async () => {
+    const { t, owner, ids } = await setup();
+    await t.run((ctx) => ctx.db.patch(ids.deployment, { artifactRepo: "Qwen/model" }));
+    const running = (repo: string) => owner.query(api.workspace.runningDeployment, { repo });
+    expect(await running("Qwen/model")).toMatchObject({ id: ids.deployment });
+    expect(await running("Qwen/other")).toBeNull();
+    expect(await owner.query(api.workspace.onlineDeployments, {})).toHaveLength(1);
+    await t.run((ctx) => ctx.db.patch(ids.deployment, { status: "unavailable" }));
+    expect(await running("Qwen/model")).toBeNull();
+    expect(await owner.query(api.workspace.onlineDeployments, {})).toEqual([]);
   });
   it("returns the newest unapproved enrollment even after expiry", async () => {
     const { t, owner, ids } = await setup();
@@ -151,6 +164,31 @@ describe("account workspace", () => {
         name: "Expired",
       }),
     ).rejects.toThrow();
+  });
+  it("an enrollment code works for ten minutes and no longer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { t, owner } = await setup();
+      const codeHash = "c".repeat(64);
+      const enrollment = { codeHash, credentialHash: "d".repeat(64), name: "Laptop" };
+      await owner.mutation(api.workspace.beginEnrollment, { codeHash });
+      vi.advanceTimersByTime(600_000);
+      await t.mutation(internal.connector.enroll, enrollment);
+      vi.advanceTimersByTime(1);
+      await expect(t.mutation(internal.connector.enroll, enrollment)).rejects.toThrow(/expired/);
+      await expect(owner.mutation(api.workspace.approveEnrollment, { codeHash })).rejects.toThrow(/expired/);
+    } finally { vi.useRealTimers(); }
+  });
+  it("an enrollment code binds one computer and stops working once approved", async () => {
+    const { t, owner } = await setup();
+    const codeHash = "c".repeat(64);
+    const enrollment = { codeHash, credentialHash: "d".repeat(64), name: "Laptop" };
+    await owner.mutation(api.workspace.beginEnrollment, { codeHash });
+    await t.mutation(internal.connector.enroll, enrollment);
+    await expect(t.mutation(internal.connector.enroll, { ...enrollment, credentialHash: "e".repeat(64) }))
+      .rejects.toThrow(/already used/);
+    await owner.mutation(api.workspace.approveEnrollment, { codeHash });
+    await expect(t.mutation(internal.connector.enroll, enrollment)).rejects.toThrow(/already used/);
   });
   it("deduplicates requests, never reassigns a lease, and confines progress", async () => {
     const { t, owner, ids } = await setup();
@@ -289,6 +327,20 @@ describe("account workspace", () => {
         operation: "sessions",
       }),
     ).rejects.toThrow();
+  });
+  it("revocation interrupts the connector's running job and cancels its queued one", async () => {
+    const { t, owner, ids } = await setup();
+    const submit = async (key: string) => owner.mutation(api.workspace.submitJob, {
+      conversationId: await owner.mutation(api.workspace.createConversation, { deploymentId: ids.deployment, mode: "chat" }),
+      text: "Hello", key, maxTokens: 512,
+    });
+    const running = await submit("revoke-running");
+    await t.mutation(internal.connector.claim, { credentialHash: "a".repeat(64), leaseId: "lease" });
+    const queued = await submit("revoke-queued");
+    await owner.mutation(api.workspace.revokeConnector, { id: ids.connector });
+    const [first, second] = await t.run((ctx) => Promise.all([ctx.db.get(running), ctx.db.get(queued)]));
+    expect(first).toMatchObject({ status: "interrupted", finishedAt: expect.any(Number) });
+    expect(second).toMatchObject({ status: "cancelled", finishedAt: expect.any(Number) });
   });
   it("desktop connector cannot access another connector's conversation", async () => {
     const { t, owner, ids } = await setup();
@@ -444,6 +496,85 @@ describe("workspace I/O isolation", () => {
     await t.mutation(internal.connector.progress, { ...progress, sequence: 3, status: "completed" });
     expect((await owner.query(api.workspace.conversationProgress, { id })).progress).toHaveLength(0);
     expect((await owner.query(api.workspace.conversationMessages, { id, paginationOpts })).page[0].content).toBe("streamed text");
+  });
+
+  it("I/O logging records counters only, never message text or credentials", async () => {
+    const { t, owner, ids } = await setup();
+    const credentialHash = "a".repeat(64);
+    const secret = "PRIVATE-MESSAGE-TEXT";
+    const id = await owner.mutation(api.workspace.createConversation, { deploymentId: ids.deployment, mode: "chat" });
+    const jobId = await owner.mutation(api.workspace.submitJob, { conversationId: id, text: secret, key: "io-logging", maxTokens: 512 });
+    await t.mutation(internal.connector.claim, { credentialHash, leaseId: "log-lease" });
+    vi.stubEnv("LOG_DATABASE_IO", "true");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await t.mutation(internal.connector.heartbeat, { credentialHash, devices: [
+        { localId: "device", name: "Mac", role: "controller", state: "observed", status: "online", note: secret },
+      ] });
+      await t.mutation(internal.connector.progress, { credentialHash, jobId, leaseId: "log-lease", sequence: 1,
+        content: secret, events: [], rounds: 1, promptTokens: 2, completionTokens: 3, status: "running" });
+      await owner.query(api.workspace.conversationMessages, { id, paginationOpts: { cursor: null, numItems: 30 } });
+      expect(log.mock.calls.map(([label, payload]) => [label, payload.operation])).toEqual([
+        ["database_io", "connector.heartbeat"], ["database_io", "connector.progress"], ["database_io", "workspace.conversationMessages"],
+      ]);
+      for (const [, payload] of log.mock.calls) {
+        expect(Object.keys(payload).sort()).toEqual(["bytesRead", "bytesWritten", "documentsRead", "documentsWritten", "operation"]);
+      }
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).not.toContain(secret);
+      expect(logged).not.toContain(credentialHash);
+    } finally {
+      log.mockRestore();
+      vi.stubEnv("LOG_DATABASE_IO", "false");
+    }
+  });
+});
+
+describe("workspace access", () => {
+  // The only functions that answer a caller without an allowed account, and what they answer.
+  const callers = {
+    "not signed in": {
+      refusal: /Sign in to your workspace/,
+      open: { accessPolicy: { signup: "github" }, identity: null, runningDeployment: null, onlineDeployments: [] },
+    },
+    "signed in without an allowed account": {
+      refusal: /Account is not allowed/,
+      open: { accessPolicy: { signup: "single_owner" }, runningDeployment: null, onlineDeployments: [] },
+    },
+  } as const;
+  it.each(Object.keys(callers) as (keyof typeof callers)[])("every public function refuses a caller who is %s", async (caller) => {
+    const { t, owner, ids } = await setup();
+    const conversation = await owner.mutation(api.workspace.createConversation, { deploymentId: ids.deployment, mode: "chat" });
+    const job = await owner.mutation(api.workspace.submitJob, { conversationId: conversation, text: "Hello", key: "access-check", maxTokens: 512 });
+    await t.run((ctx) => ctx.db.patch(ids.deployment, { artifactRepo: "Qwen/model" }));
+    expect(await owner.query(api.workspace.onlineDeployments, {})).toHaveLength(1);
+    const codeHash = "c".repeat(64);
+    const samples: Record<string, Record<string, unknown>> = {
+      identity: {}, accessPolicy: {}, overview: {}, inventory: {}, connectorPresence: {}, onlineDeployments: {},
+      listConversations: {}, pendingEnrollment: {}, runningDeployment: { repo: "Qwen/model" },
+      getConversation: { id: conversation }, conversationInfo: { id: conversation }, conversationProgress: { id: conversation },
+      conversationMessages: { id: conversation, paginationOpts: { cursor: null, numItems: 30 } },
+      createConversation: { deploymentId: ids.deployment, mode: "chat" },
+      submitJob: { conversationId: conversation, text: "Again", key: "access-check-two", maxTokens: 512 },
+      cancelJob: { id: job }, revokeConnector: { id: ids.connector },
+      beginEnrollment: { codeHash }, approveEnrollment: { codeHash },
+    };
+    const { refusal, open } = callers[caller];
+    const client = caller === "not signed in" ? t : owner;
+    if (client === owner) {
+      vi.stubEnv("WORKSPACE_ACCESS_MODE", "single_owner");
+      vi.stubEnv("ALLOWED_GITHUB_USER_ID", "another");
+    }
+    const functions = Object.entries(workspace).filter(([, fn]) => "isPublic" in fn);
+    expect(functions.map(([name]) => name).sort()).toEqual(Object.keys(samples).sort());
+    const references = api.workspace as unknown as Record<string, unknown>;
+    for (const [name, fn] of functions) {
+      const result = "isQuery" in fn
+        ? client.query(references[name] as FunctionReference<"query">, samples[name])
+        : client.mutation(references[name] as FunctionReference<"mutation">, samples[name]);
+      if (name in open) expect(await result, name).toEqual(open[name as keyof typeof open]);
+      else await expect(result, name).rejects.toThrow(refusal);
+    }
   });
 });
 

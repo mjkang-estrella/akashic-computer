@@ -1,9 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.mjs";
+import { Fleet } from "../src/fleet.mjs";
 import {
   CloudRelay,
   PROGRESS_KEEPALIVE_MS,
@@ -12,7 +19,7 @@ import {
 } from "../src/cloud.mjs";
 import { Service } from "../src/service.mjs";
 
-function setup(t, request, extraOptions = {}) {
+function setup(t, request, extraOptions = {}, config = {}) {
   const dir = mkdtempSync(join(tmpdir(), "akashic-cloud-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(dir);
@@ -34,11 +41,22 @@ function setup(t, request, extraOptions = {}) {
     store,
     fleet,
     runner,
-    {},
+    config,
     { request, paired: () => true, subscribeWorkSignal: false, ...extraOptions },
   );
   relay.lastHeartbeat = Date.now();
-  return { store, runner, relay };
+  return { dir, store, runner, relay };
+}
+// The fields the account accepts in an inventory report, read from its validator.
+function accountFields(validator) {
+  const source = readFileSync(
+    new URL("../../convex/connector.ts", import.meta.url),
+    "utf8",
+  );
+  const fields = source.match(
+    new RegExp(`const ${validator} = v\\.object\\(\\{([^}]*)\\}\\)`),
+  )[1];
+  return [...fields.matchAll(/^\s*(\w+):/gm)].map((m) => m[1]);
 }
 const claim = {
   job: {
@@ -419,4 +437,157 @@ test("a non-JSON error response keeps its HTTP status", async (t) => {
     cloudCall("heartbeat", {}, { site: "https://example.invalid", token: "t" }),
     (e) => e.status === 401 && /401/.test(e.message),
   );
+});
+
+test("device-only conversations are never sent to the account", async (t) => {
+  const secret = "DEVICE-ONLY-TEXT";
+  const calls = [];
+  const { store, relay } = setup(t, async (op, args) => {
+    calls.push({ op, args });
+    return op === "poll"
+      ? { connectorId: "connector", claim }
+      : { status: args.status };
+  });
+  const session = store.createSession(`${secret} title`);
+  const job = store.enqueue(session.id, `${secret} prompt`, "device-only", 512);
+  job.status = "succeeded";
+  job.output = `${secret} answer`;
+  job.events.push({ tool: `${secret} tool`, status: "done" });
+  session.messages.push({ role: "assistant", content: job.output, jobId: job.id });
+  relay.lastHeartbeat = 0;
+  await relay.tick();
+  assert.ok(!JSON.stringify(calls).includes(secret));
+  // The pass covered every kind of request: a heartbeat, a claim, and a progress report.
+  assert.deepEqual(calls.map((call) => call.op), ["poll", "progress"]);
+  assert.equal(calls[0].args.includeHeartbeat, true);
+  assert.equal(calls[0].args.canClaim, true);
+});
+
+test("an unpaired controller contacts no account and still serves device-only conversations", async (t) => {
+  let requests = 0;
+  const forbidden = async () => {
+    requests++;
+    throw new Error("must not contact the account");
+  };
+  const unpaired = { paired: () => null };
+  const { store, relay, runner } = setup(t, forbidden, unpaired);
+  relay.lastHeartbeat = 0;
+  await relay.tick();
+  assert.equal(requests, 0);
+  const api = new Service(store, relay.fleet, runner, {}, { ...unpaired, request: forbidden });
+  assert.equal((await api.call("get_connection", {})).connected, false);
+  const session = await api.call("create_session", {});
+  const sent = await api.call("send_message", {
+    session_id: session.id,
+    text: "hello",
+    idempotency_key: "unpaired-key",
+  });
+  assert.equal(sent.status, "queued");
+  assert.equal(runner.wakes, 1);
+  assert.equal(requests, 0);
+});
+
+test("endpoint credentials and SSH details never reach the account, and the connector token travels only as its bearer credential", async (t) => {
+  const apiKey = "ENDPOINT-KEY-SENTINEL";
+  const pairing = {
+    site: "https://example.convex.site",
+    token: "f".repeat(64),
+    connectorId: "connector",
+  };
+  const config = {
+    endpoint: "http://127.0.0.1:1/v1",
+    apiKeyEnv: "AKASHIC_TEST_KEY",
+    artifactRepo: "Qwen/model",
+    controllerName: "Controller",
+    controllerDeviceId: "controller",
+  };
+  process.env.AKASHIC_TEST_KEY = apiKey;
+  t.after(() => delete process.env.AKASHIC_TEST_KEY);
+  const sent = [];
+  const headers = [];
+  let endpointAuthorization;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).startsWith(config.endpoint)) {
+      endpointAuthorization = init.headers.Authorization;
+      return Response.json({ data: [{ id: "local-model" }] });
+    }
+    const body = JSON.parse(init.body);
+    headers.push(init.headers);
+    sent.push({ url: String(url), body });
+    return Response.json(
+      body.status
+        ? { status: body.status }
+        : { connectorId: "connector", claim },
+    );
+  });
+  const { dir, relay } = setup(
+    t,
+    (op, body) => cloudCall(op, body, pairing),
+    { paired: () => pairing },
+    config,
+  );
+  mkdirSync(join(dir, "inventory"));
+  writeFileSync(
+    join(dir, "inventory/hosts.json"),
+    JSON.stringify({
+      hosts: [{ id: "spark", state: "planned", ssh_alias: "spark-ssh-alias" }],
+    }),
+  );
+  relay.fleet = new Fleet(
+    {
+      ...config,
+      fleetRoot: dir,
+      hostOverrides: { spark: { lanAddress: "10.11.12.13" } },
+    },
+    { platform: "linux", execute: async () => ({ stdout: "{}" }) },
+  );
+  relay.lastHeartbeat = 0;
+  await relay.tick();
+  assert.equal(endpointAuthorization, `Bearer ${apiKey}`);
+  assert.deepEqual(
+    sent.map((call) => call.url),
+    [`${pairing.site}/connector/poll`, `${pairing.site}/connector/progress`],
+  );
+  const unexpected = (value, allowed) =>
+    Object.keys(value).filter((key) => !allowed.includes(key));
+  const poll = sent[0].body;
+  assert.deepEqual(
+    unexpected(poll, [
+      "includeHeartbeat",
+      "devices",
+      "deployments",
+      "name",
+      "canClaim",
+      "leaseId",
+    ]),
+    [],
+  );
+  assert.deepEqual(poll.devices.map((d) => d.localId), ["spark", "controller"]);
+  for (const device of poll.devices)
+    assert.deepEqual(unexpected(device, accountFields("deviceValue")), []);
+  for (const deployment of poll.deployments)
+    assert.deepEqual(unexpected(deployment, accountFields("deploymentValue")), []);
+  for (const secret of [apiKey, pairing.token, "spark-ssh-alias", "10.11.12.13"])
+    assert.ok(!JSON.stringify(sent).includes(secret), secret);
+  for (const header of headers)
+    assert.deepEqual(header, {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${pairing.token}`,
+    });
+});
+
+test("repeated failures back off to at most thirty seconds between attempts", async (t) => {
+  t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  const { relay } = setup(t, async () => {
+    throw new Error("offline");
+  });
+  const delays = [];
+  for (let attempt = 0; attempt < 7; attempt++) {
+    relay.lastHeartbeat = 0;
+    relay.nextAttempt = 0;
+    await relay.tick();
+    delays.push(relay.nextAttempt - Date.now());
+  }
+  assert.deepEqual(delays, [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
 });

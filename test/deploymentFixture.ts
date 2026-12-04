@@ -21,3 +21,9 @@ export const fixtureReport: EvidenceReport = {
   deployment: fixtureDeployment,
   trials: [{ caseId: "one", promptTokens: 41, generatedTokens: 512, decodeTps: 53.15867051725467, finishReason: "length" }],
 };
+export const fixtureFidelity: EvidenceReport = {
+  schemaVersion: 2, id: "synthetic-fidelity", kind: "fidelity",
+  modelSlug: QWEN_ENTRY.slug, artifactRepo: fixtureBuild.repo, buildKey: fixtureBuild.key,
+  source: { label: "Synthetic fidelity", origin: "published", limitations: [] },
+  protocol: { cache: "unknown", aggregation: "source-reported" }, fidelity: { kld: 0.006 },
+};

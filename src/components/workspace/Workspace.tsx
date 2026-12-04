@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { WorkspaceProps } from "./types";
 import { ChatIcon } from "./ChatIcon";
 import { SessionChat } from "./SessionChat";
+import { isConnectorFresh } from "./connectorFreshness";
 const memory = (bytes?: number) =>
   bytes === undefined ? "—" : `${(bytes / 1073741824).toFixed(1)} GiB`;
 export function Workspace(p: WorkspaceProps) {
@@ -62,7 +63,7 @@ export function Workspace(p: WorkspaceProps) {
   }, []);
   const connected = (id: string) => {
     const c = p.connectors.find((c) => c.id === id);
-    return !c || (!c.revoked && now - c.lastSeenAt < 300_000);
+    return !c || (!c.revoked && isConnectorFresh(c.lastSeenAt, now));
   };
   const available = p.deployments.filter(
     (d) => d.status === "online" && connected(d.connectorId),
