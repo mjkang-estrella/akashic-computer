@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parseSglangRecipe } from "./sglangRecipes";
 
+// Parsing can only succeed if none of this module is evaluated.
 const configSource = `
+globalThis.__sglangExecuted = true;
+throw new Error("must never execute");
 export const config = {
   modelName: "Example-32B",
   supportedHardware: ["h100", "b200"],
@@ -54,6 +57,7 @@ describe("SGLang cookbook parser", () => {
       { key: "instruct|bf16", modelId: "Example/Model-32B", precision: "BF16", description: "Instruct" },
       { key: "instruct|fp8", modelId: "Example/Model-32B-FP8", precision: "FP8", description: "Instruct" },
     ]);
+    expect(globalThis).not.toHaveProperty("__sglangExecuted");
   });
 
   it("returns null when a config has no exact Hugging Face model identity", () => {

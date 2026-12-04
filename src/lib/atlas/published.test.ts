@@ -27,6 +27,9 @@ describe("published catalog projections", () => {
     const summary = catalogSummary(payload);
     expect(summary).not.toHaveProperty("introduction");
     expect(summary).not.toHaveProperty("deploymentRecipes");
+    expect(summary).not.toHaveProperty("runReports");
+    expect(summary).not.toHaveProperty("materialChanges");
+    expect(summary).not.toHaveProperty("benchmarkRefs");
     expect(summary.size).not.toHaveProperty("scores");
   });
 });

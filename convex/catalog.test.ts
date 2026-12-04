@@ -7,6 +7,7 @@ import schema from "./schema";
 import { patchCatalogEntry, deleteCatalogEntry, insertCatalogEntry, summaryBucket } from "./catalogSnapshot";
 import { publishableEntry } from "../src/lib/atlas/published";
 import { CATALOG_FIXTURES } from "../test/catalogFixture";
+import { expectCatalogSummariesConsistent } from "../test/catalogInvariants";
 
 const modules = import.meta.glob("./**/*.*s");
 
@@ -201,6 +202,7 @@ describe("incremental catalog publication", () => {
       const after = await t.run(ctx => ctx.db.query("catalogSnapshotChunks").collect());
       expect(after.filter(c => c.chunk !== summaryBucket("model-1"))).toEqual(chunks.filter(c => c.chunk !== summaryBucket("model-1")));
       expect((await t.query(api.catalog.listPublished, {})).entries[0].slug).toBe("model-1");
+      await expectCatalogSummariesConsistent(t);
     } finally { vi.useRealTimers(); }
   });
 
@@ -217,11 +219,15 @@ describe("incremental catalog publication", () => {
       const entry = (await ctx.db.get(id))!;
       await patchCatalogEntry(ctx, entry, { payload: { ...entry.payload, introduction: { heading: "Details only", summary: "Details", paragraphs: [], highlights: [], sourceLabel: "Source", sourceUrl: "https://example.com" } } });
       expect(await ctx.db.query("catalogDirtyBuckets").collect()).toHaveLength(0);
+    });
+    await expectCatalogSummariesConsistent(t);
+    await t.run(async ctx => {
       await deleteCatalogEntry(ctx, (await ctx.db.get(id))!);
       const state = (await ctx.db.query("catalogState").first())!;
       await ctx.db.patch(state._id, { snapshotRefreshScheduledAt: 2 });
     });
     expect(await t.mutation(internal.catalog.rebuildPublishedSnapshot, { scheduledAt: 2 })).toMatchObject({ chunks: 0, changedChunks: 1 });
     expect((await t.query(api.catalog.listPublished, {})).entries).toHaveLength(0);
+    await expectCatalogSummariesConsistent(t);
   });
 });

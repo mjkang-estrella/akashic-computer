@@ -53,6 +53,13 @@ it("does not let a provider artifact change canonical architecture metadata", ()
   expect(updated.size.isMoe).toBe(true);
 });
 
+it("keeps a curated variant name when its repository is ingested again", () => {
+  const original = publishableEntry(modelEntry({ slug: "flash", repo: "zai-org/GLM-5.3-Flash", paramsB: 321 }));
+  original.artifacts[0].variant = "Reasoning";
+  const updated = mergeParsedIntoPayload(original, parsed("GLM-5.3-Flash"), "creator");
+  expect(updated.artifacts.map((artifact) => artifact.variant)).toEqual(["Reasoning"]);
+});
+
 describe("artifact source timestamps", () => {
   function original() {
     return publishableEntry(modelEntry({ slug: "flash", repo: "zai-org/GLM-5.3-Flash", paramsB: 321 }));
@@ -106,6 +113,18 @@ describe("artifact source timestamps", () => {
     expect(newer.artifacts[0].lastUpdatedAt).toBe(Date.parse("2026-05-01"));
     expect(newer.timestamp).toBe(Date.parse("2026-05-01"));
     expect(newer).not.toEqual(first);
+  });
+
+  it("dates a creator's own quantization without advancing the model's date", () => {
+    const entry = original();
+    const input = parsed("GLM-5.3-Flash-FP8");
+    input.repo = { ...input.repo, weightsLastModified: "2026-09-01T00:00:00.000Z" };
+    const merged = clean(mergeParsedIntoPayload(entry, input, "creator"));
+    expect(merged).toMatchObject({ timestamp: entry.timestamp, dateLabel: entry.dateLabel });
+    expect(merged.artifacts[1]).toMatchObject({
+      repo: "zai-org/GLM-5.3-Flash-FP8",
+      lastUpdatedAt: Date.parse("2026-09-01T00:00:00.000Z"),
+    });
   });
 
   it("retains the previous timestamp when source dates become invalid", () => {

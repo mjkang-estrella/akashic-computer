@@ -246,6 +246,19 @@ describe("Hugging Face repository classification", () => {
     });
   });
 
+  it.each([
+    ["no license", { tags: [], cardData: {} }, "license metadata is missing"],
+    ["no parameter count", { id: "Qwen/Qwen3", safetensors: undefined }, "parameter count is not available"],
+    ["an unrecognized category", { pipeline_tag: "tabular-regression" }, "pipeline category is not recognized"],
+    ["private visibility", { private: true }, "private repository"],
+    ["a disabled flag", { disabled: true }, "disabled repository"],
+    ["a PEFT tag", { tags: ["license:apache-2.0", "peft"] }, "adapter, checkpoint, demo, or test repository"],
+    ["a checkpoint name", { id: "Qwen/Qwen3-8B-checkpoint" }, "adapter, checkpoint, demo, or test repository"],
+    ["a demo name", { id: "Qwen/Qwen3-8B-demo" }, "adapter, checkpoint, demo, or test repository"],
+  ])("does not publish a canonical repository with %s", (_label, overrides, reason) => {
+    expect(classifyHuggingFaceRepo(repo(overrides), creator)).toMatchObject({ status: "skipped", reason });
+  });
+
   it("imports benchmark evidence only from structured model-index metadata", () => {
     const result = classifyHuggingFaceRepo(
       repo({
@@ -323,6 +336,23 @@ describe("Hugging Face repository classification", () => {
         lastCommit: { id: "config-sha", date: "2026-08-01T00:00:00.000Z" },
       },
     ])?.manifestHash).toBe(metadata?.manifestHash);
+  });
+
+  it("hashes each weight file's path, size and object ID but not its commit time", () => {
+    const hash = (overrides: Record<string, unknown>) => weightMetadataFromTree([{
+      type: "file",
+      path: "model.safetensors",
+      size: 10,
+      lfs: { oid: "weight-a" },
+      lastCommit: { id: "weights-sha", date: "2026-07-21T17:02:54.000Z" },
+      ...overrides,
+    }])?.manifestHash;
+    const baseline = hash({});
+    expect(baseline).toBeTruthy();
+    expect(hash({ path: "renamed.safetensors" })).not.toBe(baseline);
+    expect(hash({ size: 11 })).not.toBe(baseline);
+    expect(hash({ lfs: { oid: "weight-b" } })).not.toBe(baseline);
+    expect(hash({ lastCommit: { id: "later-sha", date: "2026-08-01T00:00:00.000Z" } })).toBe(baseline);
   });
 
   it("retains enriched weight provenance during normalization", () => {
