@@ -1,4 +1,6 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
+import type { ComputerProfile, WorkloadProfile, DeploymentConfiguration } from "../src/lib/atlas/deployments";
+import type { EvidenceReport } from "../src/lib/atlas/evidence";
 const backend = v.union(v.literal("vulkan"), v.literal("cuda"), v.literal("rocm"), v.literal("metal"), v.literal("cpu"), v.literal("unknown"));
 const platform = v.union(v.literal("linux-x64"), v.literal("linux-arm64"), v.literal("mac-arm64"), v.literal("windows-x64"), v.literal("unknown"));
 const thinking = v.union(v.literal("on"), v.literal("off"), v.literal("unknown"));
@@ -73,3 +75,11 @@ export const comparisonValue = v.object({
   name: v.string(), configurations: v.array(deploymentValue),
   selectedConfigurationId: optText, rationale: v.string(), evidenceIds: v.array(v.string()),
 });
+
+// Stored values and the import schema must describe exactly the same shape, in both directions.
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+const _computer: Equal<Infer<typeof computerValue>, ComputerProfile> = true;
+const _workload: Equal<Infer<typeof workloadValue>, WorkloadProfile> = true;
+const _deployment: Equal<Infer<typeof deploymentValue>, DeploymentConfiguration> = true;
+const _evidence: Equal<Infer<typeof evidenceValue>, EvidenceReport> = true;
+void _computer; void _workload; void _deployment; void _evidence;

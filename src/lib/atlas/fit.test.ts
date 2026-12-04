@@ -9,6 +9,11 @@ describe("memory evidence", () => {
   it.each([328, 340, 384, 386, 1024])("does not certify runtime fit at %i GB", (gb) => {
     expect(fitOf(fp8, rig(gb))).toEqual({ level: "tight", text: "Runtime fit unverified", estimateGb: 328 });
   });
+  it("never confirms runtime fit, whatever the budget, context or estimate", () => {
+    for (const gb of [1, 328, 1e12, Infinity]) for (const context of [undefined, "native" as const, 8192])
+      for (const subject of [fp8, { ...fp8, vramEstimate: undefined }])
+        expect(["tight", "no"]).toContain(fitOf(subject, rig(gb), { context }).level);
+  });
   it("distinguishes a weight-only deficit from runtime requirements", () => {
     expect(fitOf(fp8, rig(327)).level).toBe("no");
     expect(fitOf(fp8, rig(328)).level).toBe("tight");

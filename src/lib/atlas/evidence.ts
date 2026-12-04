@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { deploymentSchema, shortText, bytesSchema, stableJson, performanceComputer, type DeploymentConfiguration } from "./deployments";
+import { deploymentSchema, shortText, bytesSchema, stableJson, performanceComputer, deploymentMatchKey, type DeploymentConfiguration } from "./deployments";
 const nonnegative = z.number().nonnegative();
 const count = z.number().int().nonnegative();
 export const protocolSchema = z.object({
@@ -96,6 +96,17 @@ export function fidelitySortValue(reports: EvidenceReport[], metric: "kld" | "to
     return t ? [t.unit === "percent" ? t.value : t.value * 100] : [];
   });
   return values.length === 1 ? values[0] : null;
+}
+/** Evidence for another build, or for a differently configured deployment, is context only. */
+export function applicableEvidence(reports: EvidenceReport[], d: DeploymentConfiguration): EvidenceReport[] {
+  return reports.filter((r) => r.buildKey === d.buildKey &&
+    (r.kind === "fidelity" || (r.deployment && deploymentMatchKey(r.deployment) === deploymentMatchKey(d)))).reverse();
+}
+/** Items without a finite metric keep their positions, outside the numeric ranking. */
+export function orderByMetric<T>(items: T[], metricOf: (item: T) => number): T[] {
+  const ranked = items.filter((item) => Number.isFinite(metricOf(item))).sort((a, b) => metricOf(a) - metricOf(b));
+  let index = 0;
+  return items.map((item) => Number.isFinite(metricOf(item)) ? ranked[index++] : item);
 }
 export function evidenceAssessments(options: Array<{ label: string; reports: EvidenceReport[] }>) {
   return options.flatMap((a, i) => options.slice(i + 1).flatMap((b) => a.reports.flatMap((left) =>

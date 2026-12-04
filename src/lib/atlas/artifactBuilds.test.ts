@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildsFromFiles, filesFromTree } from "./artifactBuilds";
+import { artifactBuildKey, buildsFromFiles, filesFromTree } from "./artifactBuilds";
 const revision = "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d";
 const repo = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF";
 describe("exact artifact manifests", () => {
@@ -58,5 +58,9 @@ describe("exact artifact manifests", () => {
     });
     expect(builds.map((b) => b.quantization)).toEqual(["Q4_K_M"]);
     expect(omitted).toEqual(["BF16/GLM-BF16.gguf: Build exceeds 256 shards"]);
+  });
+  it("keeps the persisted build key format: lowercase repository, pinned revision, exact file group", () => {
+    expect(artifactBuildKey("Unsloth/Repo", "a".repeat(40), "dir/model-Q8_0.gguf"))
+      .toBe("unsloth%2Frepo@" + "a".repeat(40) + ":dir%2Fmodel-Q8_0.gguf");
   });
 });

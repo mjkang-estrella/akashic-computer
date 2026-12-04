@@ -10,7 +10,7 @@ import { computerTemplates, defaultWorkload, defaultDeployment, deploymentMatchK
   type ComputerProfile, type WorkloadProfile, type DeploymentConfiguration } from "@/lib/atlas/deployments";
 import { estimateDeploymentMemory, memoryBytesLabel } from "@/lib/atlas/memory";
 import type { ArtifactBuild } from "@/lib/atlas/artifactBuilds";
-import { evidenceAssessments, performanceSummary, fidelitySortValue, decodeMedian, fidelityLabel, median, type EvidenceReport } from "@/lib/atlas/evidence";
+import { applicableEvidence, orderByMetric, evidenceAssessments, performanceSummary, fidelitySortValue, decodeMedian, fidelityLabel, median, type EvidenceReport } from "@/lib/atlas/evidence";
 import { exportRecipe, vulkanB11146 } from "@/lib/atlas/recipeExports";
 import { useDeploymentComparison, type Selection } from "./ComparisonProvider";
 import { ArtifactBuildPicker } from "./ArtifactBuildPicker";
@@ -75,8 +75,7 @@ function ComparisonEditor({ initial, saved, savedId }: { initial: Selection[]; s
   const { isAuthenticated } = useConvexAuth(), save = useMutation(api.comparisons.save);
   const savedEvidence = useQuery(api.evidence.references, isAuthenticated ? { reportIds: evidenceIds } : "skip");
   const reports = isAuthenticated && savedEvidence !== undefined ? savedEvidence.map((r) => r.evidence) : Object.values(chosenReports);
-  const applicable = (d: DeploymentConfiguration) => reports.filter((r) => r.buildKey === d.buildKey &&
-    (r.kind === "fidelity" || (r.deployment && deploymentMatchKey(r.deployment) === deploymentMatchKey(d)))).reverse();
+  const applicable = (d: DeploymentConfiguration) => applicableEvidence(reports, d);
   useEffect(() => { replace(selections); }, [selections, replace]);
   const currentModel = entries.find((m) => m.slug === modelSlug);
   const models = entries.filter((m) => m.name.toLowerCase().includes(search.toLowerCase()));
@@ -102,11 +101,9 @@ function ComparisonEditor({ initial, saved, savedId }: { initial: Selection[]; s
     const value = fidelitySortValue(evidence, sort === "kld" ? "kld" : "top1");
     return value === null ? Infinity : sort === "kld" ? value : -value;
   }
-  const orderedMetrics = visible.filter((s) => Number.isFinite(sortMetric(s))).sort((a, b) => sortMetric(a) - sortMetric(b));
-  let metricIndex = 0;
   const ordered = ["decode", "kld", "top1"].includes(sort)
     // Unknown and multi-workload options retain their position, outside the numeric ranking.
-    ? visible.map((s) => Number.isFinite(sortMetric(s)) ? orderedMetrics[metricIndex++] : s)
+    ? orderByMetric(visible, sortMetric)
     : [...visible].sort((a, b) => sort === "bytes" ? (a.build.bytes ?? Infinity) - (b.build.bytes ?? Infinity)
     : sort === "name" ? a.configuration.label.localeCompare(b.configuration.label)
       : 0);

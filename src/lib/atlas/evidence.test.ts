@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseEvidenceImport, compareEvidence, fidelityLabel, fidelitySortValue, decodeMedian, performanceSummary, evidenceAssessments, type EvidenceReport } from "./evidence";
+import { parseEvidenceImport, compareEvidence, fidelityLabel, fidelitySortValue, decodeMedian, performanceSummary, evidenceAssessments,
+  applicableEvidence, orderByMetric, publicationProjection, type EvidenceReport } from "./evidence";
 import { deploymentMatchKey, decimalGbToBytes, workloadSchema } from "./deployments";
-import { fixtureReport } from "../../../test/deploymentFixture";
+import { fixtureReport, fixtureFidelity, fixtureDeployment } from "../../../test/deploymentFixture";
+const importErrors = (value: unknown) => parseEvidenceImport(JSON.stringify(value)).errors;
 describe("evidence boundaries", () => {
   it("retains a system snapshot and refuses to reinterpret it as a peak", () => {
     const report = { ...fixtureReport, memory: [{ kind: "snapshot", scope: "system", bytes: 54735187968, method: "MemTotal minus MemAvailable", swapBytes: 0 }] };
@@ -95,5 +97,50 @@ describe("evidence boundaries", () => {
     expect(compareEvidence(a, b).reasons).toContain("Fidelity protocol sampleCount differs");
     expect(fidelitySortValue([a, b], "kld")).toBeNull();
     expect(fidelitySortValue([a], "kld")).toBe(0.005988);
+  });
+  it("rejects null placeholders instead of reading them as missing values", () => {
+    const errors = importErrors({ ...fixtureFidelity, fidelity: { kld: null } });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("fidelity.kld");
+  });
+  it.each([
+    ["no deployment", { ...fixtureReport, deployment: undefined }],
+    ["no exact build", { ...fixtureReport, buildKey: undefined }],
+    ["no trials", { ...fixtureReport, trials: [] }],
+  ])("rejects performance with %s", (_, report) => {
+    expect(importErrors(report).join()).toContain("Performance requires an exact deployment and trials");
+  });
+  it("replaces the configuration id, label and workload name on publication without touching the private report", () => {
+    const original = structuredClone(fixtureReport);
+    expect(publicationProjection(fixtureReport).deployment).toMatchObject({
+      id: "published", label: "Published configuration", workload: { name: "Published workload" } });
+    expect(fixtureReport).toEqual(original);
+  });
+  it("keeps evidence for another or unknown file out of the selected file's metrics", () => {
+    const other = { ...fixtureFidelity, id: "other", buildKey: "another-build" };
+    const unbound = { ...fixtureFidelity, id: "unbound", buildKey: undefined };
+    expect(applicableEvidence([other, unbound], fixtureDeployment)).toEqual([]);
+    expect(fidelitySortValue(applicableEvidence([other, unbound], fixtureDeployment), "kld")).toBeNull();
+    expect(applicableEvidence([other, fixtureFidelity, unbound], fixtureDeployment)).toEqual([fixtureFidelity]);
+  });
+  it("keeps unknown and multi-report options in place when ordering by a metric", () => {
+    const kld = (id: string, value: number) => ({ ...fixtureFidelity, id, fidelity: { kld: value } });
+    const options = [[], [kld("a", 5)], [kld("b", 1), kld("c", 2)], [kld("d", 3)]];
+    const ordered = orderByMetric(options, (reports) => fidelitySortValue(reports, "kld") ?? Infinity);
+    expect(ordered).toEqual([options[0], options[3], options[2], options[1]]);
+  });
+  it("accepts imports up to 1 MiB and 100 reports, and records up to 64 KiB and 100 trials", () => {
+    const one = JSON.stringify(fixtureReport), bytes = (text: string) => new TextEncoder().encode(text).length;
+    expect(parseEvidenceImport(one + " ".repeat(1_048_576 - bytes(one))).reports).toHaveLength(1);
+    expect(parseEvidenceImport(one + " ".repeat(1_048_577 - bytes(one))).errors).toEqual(["Import exceeds 1 MiB."]);
+    const batch = (n: number) => Array.from({ length: n }, (_, i) => ({ ...fixtureReport, id: "report-" + i }));
+    expect(parseEvidenceImport(JSON.stringify(batch(100))).reports).toHaveLength(100);
+    expect(importErrors(batch(101))).toEqual(["Select 1–100 reports per import."]);
+    const padded = (size: number) => ({ ...fixtureReport, padding: "x".repeat(size - bytes(JSON.stringify({ ...fixtureReport, padding: "" }))) });
+    expect(importErrors(padded(65536)).join()).not.toContain("64 KiB");
+    expect(importErrors(padded(65537))).toEqual(["Record 1: exceeds 64 KiB."]);
+    const trials = (n: number) => ({ ...fixtureReport, trials: Array.from({ length: n }, () => fixtureReport.trials![0]) });
+    expect(importErrors(trials(100))).toEqual([]);
+    expect(importErrors(trials(101)).join()).toContain("trials");
   });
 });
