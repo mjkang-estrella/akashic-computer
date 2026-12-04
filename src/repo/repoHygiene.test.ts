@@ -44,3 +44,15 @@ describe("markdown", () => {
     expect(broken).toEqual([]);
   });
 });
+
+describe("operator runbook", () => {
+  it("only names Convex functions that exist", () => {
+    const runbook = join(REPO_ROOT, "docs/operations.md");
+    if (!existsSync(runbook)) return;
+    const missing = [...read(runbook).matchAll(/\b([a-z][A-Za-z]+):([a-z][A-Za-z]+)\b/g)]
+      .filter(([, module]) => existsSync(join(REPO_ROOT, "convex", `${module}.ts`)))
+      .filter(([, module, name]) => !new RegExp(`^export const ${name}\\b`, "m").test(read(join(REPO_ROOT, "convex", `${module}.ts`))))
+      .map(([reference]) => reference);
+    expect(missing).toEqual([]);
+  });
+});

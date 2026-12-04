@@ -17,6 +17,7 @@ crons.interval(
   {},
 );
 
+// Daily rather than every few hours: the cookbook lives in the much larger SGLang monorepo.
 crons.daily(
   "synchronize official SGLang recipes",
   { hourUTC: 4, minuteUTC: 15 },
