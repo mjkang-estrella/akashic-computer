@@ -39,7 +39,7 @@ systemctl --user status akashic-computer.service
 journalctl --user -u akashic-computer.service -n 50 --no-pager
 ```
 
-To update, build a new companion release on the development machine, copy its `dist` assets and installer source to a new release directory, and wait for jobs to finish. Stop the old service, change the current symlink, rerun `src/install-service.mjs`, and verify health plus a cloud job. The installed unit points to the resolved release; changing only the symlink does not switch the service.
+To update, build a new companion release on the development machine, copy its `dist` assets and installer source to a new release directory, and wait for jobs to finish. Stop the old service, change the current symlink, rerun `local-computer/src/install-service.mjs`, and verify health plus a cloud job. The installed unit points to the resolved release; changing only the symlink does not switch the service.
 
 Do not expose port 4310 publicly. It remains loopback-only. Website access does not use it; the desktop plugin accesses the Mac's local companion, which forwards account operations through HTTPS.
 

@@ -37,9 +37,9 @@ function CatalogEntryRow({ entry, index, title }: { entry: ModelEntry; index: nu
       <span className="col-start-1 row-start-2 flex min-w-0 items-center gap-1 overflow-hidden lg:catalog-table:col-start-4 lg:catalog-table:row-auto lg:catalog-table:flex-wrap lg:catalog-table:gap-1.5 lg:catalog-table:overflow-visible">
         <span className="sr-only">Quantizations</span>
         {entry.quantizations.map((item, quantIndex) => (
-          <span key={item} className={`${quantIndex >= 3 ? "hidden lg:catalog-table:inline" : "inline"} min-w-0 truncate rounded-[5px] bg-panel2 px-1.5 py-0.5 font-mono text-[10.5px] text-muted lg:catalog-table:shrink-0 lg:catalog-table:text-[11.5px]`}>{item}</span>
+          <span key={item} className={`${quantIndex >= 3 ? "hidden lg:catalog-table:inline" : "inline"} min-w-0 truncate rounded-[5px] bg-panel2 px-1.5 py-0.5 font-mono text-[11px] text-muted lg:catalog-table:shrink-0 lg:catalog-table:text-[11.5px]`}>{item}</span>
         ))}
-        {entry.quantizations.length > 3 ? <span className="shrink-0 font-mono text-[10.5px] text-muted lg:catalog-table:hidden">+{entry.quantizations.length - 3}</span> : null}
+        {entry.quantizations.length > 3 ? <span className="shrink-0 font-mono text-[11px] text-muted lg:catalog-table:hidden">+{entry.quantizations.length - 3}</span> : null}
       </span>
       <span className="col-start-2 row-start-2 whitespace-nowrap text-right text-[11px] text-muted lg:catalog-table:col-start-5 lg:catalog-table:row-auto lg:catalog-table:text-left lg:catalog-table:text-[13px]">
         <span className="sr-only">Last Updated · </span>
