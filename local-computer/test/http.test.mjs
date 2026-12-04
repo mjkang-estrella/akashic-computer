@@ -10,7 +10,7 @@ import {
   existsSync,
 } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, networkInterfaces } from "node:os";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
@@ -118,6 +118,25 @@ test("HTTP boundary requires authentication, validates origin and host, and keep
   );
   const html = await (await fetch(url)).text();
   assert.ok(!html.includes("test-only-token-not-a-secret"));
+});
+test("the controller accepts connections on loopback only", async (t) => {
+  const lan = Object.values(networkInterfaces())
+    .flat()
+    .find((i) => i.family === "IPv4" && !i.internal)?.address;
+  if (!lan) return t.skip("this host has no non-loopback IPv4 address");
+  const { url } = await startController(t, { token: "test-only-token" });
+  const connect = (host) =>
+    new Promise((resolve) => {
+      const socket = net.connect(Number(new URL(url).port), host);
+      socket.setTimeout(3000, () => socket.destroy(new Error("timed out")));
+      socket.once("error", (e) => resolve(e.code ?? e.message));
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve("connected");
+      });
+    });
+  assert.equal(await connect("127.0.0.1"), "connected");
+  assert.equal(await connect(lan), "ECONNREFUSED");
 });
 test("an empty token file or lock left by a crash cannot disable authentication or block startup", async (t) => {
   const { dir, url } = await startController(t, {

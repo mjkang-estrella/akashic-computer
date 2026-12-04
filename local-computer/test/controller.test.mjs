@@ -57,6 +57,59 @@ test("Linux controller observes itself locally once and never invents a Mac", as
   assert.equal(result.hosts[0].status, "degraded");
   assert.equal(result.hosts[1].status, "retired");
 });
+function remoteFleet(t, hosts) {
+  const dir = temporary(t);
+  mkdirSync(join(dir, "inventory"));
+  writeFileSync(join(dir, "inventory/hosts.json"), JSON.stringify({ hosts }));
+  const calls = [];
+  const fleet = new Fleet(
+    { fleetRoot: dir, controllerDeviceId: "controller" },
+    {
+      platform: "linux",
+      execute: async (command, args) => {
+        calls.push({ command, args });
+        return { stdout: JSON.stringify({ hostname: "remote" }) };
+      },
+    },
+  );
+  return { fleet, calls };
+}
+test("SSH probes validate the host key, never prompt, and run only the fixed probe", async (t) => {
+  const { fleet, calls } = remoteFleet(t, [
+    { id: "spark", state: "observed", ssh_alias: "spark-1" },
+  ]);
+  assert.equal((await fleet.inspect("spark")).status, "online");
+  assert.equal(calls.length, 1);
+  const { command, args } = calls[0];
+  assert.equal(command, "ssh");
+  const options = args.slice(0, -4);
+  assert.ok(options.every((value, i) => (i % 2 ? /^\w+=\w+$/ : /^-o$/).test(value)));
+  assert.ok(options.includes("BatchMode=yes"));
+  assert.deepEqual(
+    options.filter((value) => /hostkey|knownhosts/i.test(value)),
+    ["StrictHostKeyChecking=yes"],
+  );
+  assert.deepEqual(args.slice(-4, -1), ["spark-1", "python3", "-c"]);
+  assert.match(args.at(-1), /^'import json,os,platform,subprocess,datetime\n[^]*'$/);
+});
+test("an SSH alias or address that could be read as an option is never passed to ssh", async (t) => {
+  const { fleet, calls } = remoteFleet(t, [
+    { id: "alias", state: "observed", ssh_alias: "-oProxyCommand=x" },
+    { id: "address", state: "observed", ssh_alias: "spark-1", lanAddress: "-oProxyCommand=x" },
+  ]);
+  assert.equal((await fleet.inspect("alias")).status, "unreachable");
+  assert.equal((await fleet.inspect("address")).status, "unreachable");
+  assert.deepEqual(calls, []);
+});
+test("planned and retired hosts are never contacted, even when they have an SSH alias", async (t) => {
+  const { fleet, calls } = remoteFleet(t, [
+    { id: "future", state: "planned", ssh_alias: "future-1" },
+    { id: "old", state: "retired", ssh_alias: "old-1" },
+  ]);
+  assert.equal((await fleet.inspect("future")).status, "planned");
+  assert.equal((await fleet.inspect("old")).status, "retired");
+  assert.deepEqual(calls, []);
+});
 test("client-only mode never probes, claims, or runs inference but retains local history", async (t) => {
   const store = new Store(temporary(t));
   const session = store.createSession("Legacy");

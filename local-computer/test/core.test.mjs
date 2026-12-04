@@ -179,7 +179,10 @@ test("local agent executes read-only tool then produces a final answer", async (
     { endpoint: "http://local/v1" },
     async (url, opts) => {
       const body = JSON.parse(opts.body);
-      assert.equal(body.tools.length, 3);
+      assert.deepEqual(
+        body.tools.map((t) => t.function.name),
+        ["list_devices", "inspect_device", "list_models"],
+      );
       if (rounds++ === 0)
         return stream([
           event({
@@ -207,6 +210,83 @@ test("local agent executes read-only tool then produces a final answer", async (
   assert.equal(j.status, "succeeded");
   assert.equal(j.rounds, 2);
   assert.equal(j.events[0].tool, "inspect_device");
+});
+async function runJob(t, { mode = "chat", history = [], respond }) {
+  const { store } = setup(t);
+  const session = store.createSession("bounds", mode);
+  session.messages.push(...history);
+  const job = store.enqueue(session.id, "go", "request-bounds", 8192);
+  const requests = [];
+  const runner = new Runner(
+    store,
+    fleet,
+    { endpoint: "http://local/v1" },
+    async (url, opts) => {
+      requests.push(JSON.parse(opts.body));
+      return respond(requests.length);
+    },
+  );
+  runner.wake();
+  await waitForJob(job);
+  return { job, requests };
+}
+const answer = () => stream([event({ content: "ok" }), done]);
+const toolRound = (count) =>
+  stream([
+    event({
+      tool_calls: Array.from({ length: count }, (_, index) => ({
+        index,
+        id: `call-${index}`,
+        function: { name: "list_devices", arguments: "{}" },
+      })),
+    }),
+    'data: {"usage":{"prompt_tokens":1,"completion_tokens":1},"choices":[]}\n\n',
+    done,
+  ]);
+test("the local agent stops after six model rounds", async (t) => {
+  const { job, requests } = await runJob(t, {
+    mode: "agent",
+    respond: () => toolRound(1),
+  });
+  assert.equal(requests.length, 6);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /six-round limit/);
+});
+test("the local agent runs six tool calls in a round and refuses a seventh", async (t) => {
+  const { job } = await runJob(t, {
+    mode: "agent",
+    respond: (round) => toolRound(round === 1 ? 6 : 7),
+  });
+  assert.equal(job.events.length, 6);
+  assert.match(job.error, /tool-call limit/);
+});
+test("only the last twelve complete messages reach the model", async (t) => {
+  const history = Array.from({ length: 14 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user",
+    content: `message-${i}`,
+    ...(i === 12 ? { partial: true } : {}),
+  }));
+  const { job, requests } = await runJob(t, { history, respond: answer });
+  assert.deepEqual(
+    requests[0].messages.slice(1).map((m) => m.content),
+    [...history.filter((m) => !m.partial).map((m) => m.content), "go"].slice(-12),
+  );
+  assert.equal(job.status, "succeeded");
+});
+test("more than 48,000 characters of context is refused before inference", async (t) => {
+  const size = (messages) => messages.reduce((n, m) => n + m.content.length, 0);
+  const fixed = size((await runJob(t, { respond: answer })).requests[0].messages);
+  const filled = (extra) =>
+    runJob(t, {
+      history: [{ role: "user", content: "x".repeat(48000 - fixed + extra) }],
+      respond: answer,
+    });
+  const within = await filled(0);
+  assert.equal(size(within.requests[0].messages), 48000);
+  assert.equal(within.job.status, "succeeded");
+  const over = await filled(1);
+  assert.match(over.job.error, /context budget/);
+  assert.deepEqual(over.requests, []);
 });
 test("unknown tools cannot become shell execution", async (t) => {
   const { store } = setup(t);

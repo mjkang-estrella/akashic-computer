@@ -3,11 +3,14 @@ import GitHub from "@auth/core/providers/github";
 import { convexAuth } from "@convex-dev/auth/server";
 import type { MutationCtx } from "./_generated/server";
 
+/** Identity only. Repository scopes are never requested. */
+export const GITHUB_OAUTH_SCOPE = "read:user user:email";
+
 export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
   providers: [
     GitHub({
       issuer: "https://github.com/login/oauth",
-      authorization: { params: { scope: "read:user user:email" } },
+      authorization: { params: { scope: GITHUB_OAUTH_SCOPE } },
       profile(profile) {
         return {
           id: String(profile.id),
