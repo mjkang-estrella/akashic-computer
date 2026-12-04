@@ -42,4 +42,49 @@ const catalogWrites = {
   },
 };
 
-export const akashic = { rules: { "catalog-writes-through-helpers": catalogWrites } };
+const FONT_FAMILY_CLASS = /(?:^|\s)font-(display|mono|sans)(?=\s|$)/g;
+
+/** Every string a className attribute can contribute, including the branches of conditionals and helper calls. */
+function classText(node, out = []) {
+  if (!node || typeof node.type !== "string") return out;
+  if (node.type === "Literal" && typeof node.value === "string") out.push(node.value);
+  else if (node.type === "TemplateElement") out.push(node.value.cooked ?? "");
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    if (Array.isArray(value)) for (const child of value) classText(child, out);
+    else if (value && typeof value === "object") classText(value, out);
+  }
+  return out;
+}
+
+/**
+ * Dates are data, so <time> is set in mono. The nearest font-family class on
+ * the element or its JSX ancestors decides; serif there is the error.
+ */
+const datesInMono = {
+  meta: {
+    type: "suggestion",
+    schema: [],
+    messages: { serif: "Dates are data and are set in mono (font-mono); serif names the product and models." },
+  },
+  create(context) {
+    return {
+      "JSXOpeningElement[name.name='time']"(node) {
+        for (let element = node.parent; element; element = element.parent) {
+          if (element.type !== "JSXElement") continue;
+          const attribute = element.openingElement.attributes.find(
+            (candidate) => candidate.type === "JSXAttribute" && candidate.name.name === "className",
+          );
+          const families = [...classText(attribute?.value).join(" ").matchAll(FONT_FAMILY_CLASS)].map((match) => match[1]);
+          if (families.length === 0) continue;
+          if (families.includes("display")) context.report({ node, messageId: "serif" });
+          return;
+        }
+      },
+    };
+  },
+};
+
+export const akashic = {
+  rules: { "catalog-writes-through-helpers": catalogWrites, "dates-in-mono": datesInMono },
+};

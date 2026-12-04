@@ -14,8 +14,7 @@ The checks are the scripts in `package.json`; CI runs them in `.github/workflows
 
 ## Further reading
 
-- `PRODUCT.md` and `DESIGN.md`: product intent and design judgment
-- `docs/evidence-semantics.md`: what catalog and comparison evidence does and does not mean
+- `DESIGN.md`: design tokens, kept equal to the stylesheet by a test
 - `docs/operations.md`: deployment, webhooks and operator commands
 - `docs/zima-controller.md`: the always-on controller
 - `docs/v2-plan.md`: the proposed v2 direction

@@ -29,6 +29,18 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    // Convex functions run inside a transaction with time and write limits.
+    files: ["convex/**/*.ts"],
+    ignores: ["convex/_generated/**"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        { selector: "ForStatement[test=null]", message: "Give the loop a bound; a Convex function that cannot finish fails the whole transaction." },
+        { selector: ":matches(WhileStatement, DoWhileStatement)[test.value=true]", message: "Give the loop a bound; a Convex function that cannot finish fails the whole transaction." },
+      ],
+    },
+  },
+  {
     // Access is enforced in Convex functions; pages stay free of authenticated server rendering.
     files: ["src/**/*.{ts,tsx}", "convex/**/*.ts"],
     rules: {
@@ -41,7 +53,9 @@ const eslintConfig = defineConfig([
   {
     files: ["src/app/**/*.{ts,tsx}", "src/components/**/*.{ts,tsx}"],
     ignores: ["**/*.test.{ts,tsx}"],
+    plugins: { akashic },
     rules: {
+      "akashic/dates-in-mono": "error",
       "no-restricted-syntax": [
         "error",
         { selector: `Literal[value=/${LOOPBACK_URL}/]`, message: "The website never connects to a visitor's own machine; the controller connects outward." },
