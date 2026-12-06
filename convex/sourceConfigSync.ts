@@ -20,10 +20,17 @@ export const syncSources = internalMutation({
     let disabled = 0;
     for (const source of CURRENT_MONITORED_SOURCES) {
       const ownerKey = normalizeOwnerKey(source.owner);
-      const existing = await ctx.db
+      let existing = await ctx.db
         .query("monitoredSources")
         .withIndex("by_owner_key", (q) => q.eq("ownerKey", ownerKey))
         .first();
+      if (!existing) {
+        const legacy = await ctx.db
+          .query("monitoredSources")
+          .withIndex("by_owner", (q) => q.eq("owner", source.owner))
+          .first();
+        if (legacy && (!legacy.ownerKey || legacy.ownerKey === ownerKey)) existing = legacy;
+      }
       const value = {
         owner: source.owner,
         ownerKey,

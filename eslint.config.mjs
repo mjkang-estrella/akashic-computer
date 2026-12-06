@@ -26,6 +26,7 @@ const eslintConfig = defineConfig([
         "error",
         { tables: ["catalogEntries", "catalogSummaries", "catalogSummaryCounts"] },
       ],
+      "akashic/owner-key-normalized": "error",
     },
   },
   {
