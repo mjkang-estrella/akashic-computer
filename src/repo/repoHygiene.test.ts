@@ -56,3 +56,17 @@ describe("operator runbook", () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe("convex helpers", () => {
+  it("defines the undefined-stripping clean helper once", () => {
+    const definitions = files
+      .filter((file) => file.includes("/convex/") && file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .flatMap((file) =>
+        /^export function clean\b|^function clean\b/m.test(read(file)) ? [relative(REPO_ROOT, file)] : [],
+      );
+    expect(
+      definitions,
+      "Import clean from convex/catalogReconciliation.ts. A second copy is how undefined-stripping drifted between catalog, intelligence, and recipe sync.",
+    ).toEqual(["convex/catalogReconciliation.ts"]);
+  });
+});

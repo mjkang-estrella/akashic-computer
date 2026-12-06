@@ -1,3 +1,4 @@
+import { clean } from "./catalogReconciliation";
 import { patchCatalogEntry } from "./catalogSnapshot";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -53,18 +54,6 @@ type SyncState = {
   lastSuccessAt?: number;
   recipeCount: number;
 } | null;
-
-function clean<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(clean) as T;
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as UnknownRecord)
-        .filter(([, entry]) => entry !== undefined)
-        .map(([key, entry]) => [key, clean(entry)]),
-    ) as T;
-  }
-  return value;
-}
 
 function equal(left: unknown, right: unknown): boolean {
   return stableHash(left) === stableHash(right);

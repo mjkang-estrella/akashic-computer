@@ -1,4 +1,5 @@
 import { isFocusedModel } from "../src/lib/atlas/catalogFocus";
+import { clean } from "./catalogReconciliation";
 import { patchCatalogEntry } from "./catalogSnapshot";
 import { queueSiteRevalidation } from "./siteRevalidation";
 import { CATALOG_CHANGES_TAG } from "../src/lib/atlas/cacheTags";
@@ -8,20 +9,6 @@ import { changeDateLabel } from "../src/lib/atlas/intelligence";
 import type { MaterialChange, MaterialChangeType, RunReport } from "../src/lib/atlas/types";
 import type { ModelCategoryId } from "../src/lib/atlas/taxonomy";
 import type { PublishedCatalogEntry } from "../src/lib/atlas/published";
-
-type UnknownRecord = Record<string, unknown>;
-
-function clean<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(clean) as T;
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as UnknownRecord)
-        .filter(([, entry]) => entry !== undefined)
-        .map(([key, entry]) => [key, clean(entry)]),
-    ) as T;
-  }
-  return value;
-}
 
 const changeType = v.union(
   v.literal("model_published"),
