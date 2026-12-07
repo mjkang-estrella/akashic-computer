@@ -85,7 +85,9 @@ export function fetchCachedCatalog(): Promise<CachedCatalogPayload | null> {
           catalogCache = payload;
           return payload;
         }
-      } catch {}
+      } catch (error) {
+        console.warn(`Failed to load the catalog (attempt ${attempt + 1})`, error);
+      }
       if (attempt < RETRY_DELAYS_MS.length) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
       }
@@ -117,7 +119,9 @@ export function fetchCachedCatalogEntry(
           entryCache.set(slug, entry);
           return entry;
         }
-      } catch {}
+      } catch (error) {
+        console.warn(`Failed to load catalog entry "${slug}" (attempt ${attempt + 1})`, error);
+      }
       if (attempt < RETRY_DELAYS_MS.length) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
       }
@@ -183,7 +187,9 @@ function RemoteCatalogProvider({ children }: { children: ReactNode }) {
           const next = (await response.json()) as CachedStatusPayload;
           if (active) setStatus(next);
         })
-        .catch(() => {});
+        .catch((error) => {
+          console.warn("Failed to load catalog status", error);
+        });
     };
     loadStatus();
     const timer = window.setInterval(loadStatus, 300_000);
