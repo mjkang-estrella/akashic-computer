@@ -87,7 +87,7 @@ export function AtlasShell({ children }: { children: ReactNode }) {
         window.localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify({ presetId: nextPresetId, manualGb: nextManualGb }));
       } else window.localStorage.removeItem(BUDGET_STORAGE_KEY);
     } catch {
-      // Storage may be unavailable; the choice still applies for this session.
+      // akashic-allow-empty-catch: The choice still applies in memory when storage is unavailable.
     }
   };
 

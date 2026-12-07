@@ -19,8 +19,12 @@ function visit(value) {
 }
 for (const line of payload.split("\n")) {
   const raw = line.slice(line.indexOf(":") + 1);
-  // RSC also carries non-JSON text and module rows. Never evaluate those.
-  try { visit(JSON.parse(raw)); } catch { /* Ignore non-JSON rows. */ }
+  try {
+    visit(JSON.parse(raw));
+  } catch (error) {
+    // RSC also carries non-JSON text and module rows.
+    if (!(error instanceof SyntaxError)) console.warn("Could not read chart data from an RSC row", error);
+  }
 }
 const anchors = new Set(["gpt-6-luna", "gemini-3-8-flash", "claude-haiku-5-5", "gpt-6-astra", "claude-opus-5-5", "gemini-4-carbon"]);
 const fields = ["id", "slug", "name", "releaseDate", "isOpenWeights", "isReasoning", "parameters", "modelWeightsSourceUrl", "effort", "release", "intelligenceIndex", "terminalBench40", "hleDiamond", "gpqa", "livecodebench"];

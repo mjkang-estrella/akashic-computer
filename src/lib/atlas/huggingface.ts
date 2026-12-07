@@ -263,7 +263,7 @@ export function parseConfigJson(text: string): Record<string, unknown> | null {
       const value: unknown = JSON.parse(candidate);
       if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
     } catch {
-      // Try the lenient form, then report the config as unavailable.
+      // akashic-allow-empty-catch: Try the lenient form, then report the config as unavailable.
     }
   }
   return null;

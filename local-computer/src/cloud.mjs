@@ -74,11 +74,17 @@ function defaultSubscribeWorkSignal({ cloudUrl, signalHash, onSignal, onConnecte
   return () => {
     try {
       unsubscribe?.();
-    } catch {}
+    } catch (error) {
+      console.warn("Could not unsubscribe from work signal updates", error);
+    }
     try {
       unsubscribeConnection?.();
-    } catch {}
-    void client.close().catch(() => {});
+    } catch (error) {
+      console.warn("Could not unsubscribe from connection state updates", error);
+    }
+    void client.close().catch((error) => {
+      console.warn("Could not close the work signal client", error);
+    });
   };
 }
 
@@ -167,7 +173,9 @@ export class CloudRelay {
     if (this.signalClose) {
       try {
         this.signalClose();
-      } catch {}
+      } catch (error) {
+        console.warn("Could not close the relay's work signal subscription", error);
+      }
       this.signalClose = null;
     }
     this.signalKey = null;

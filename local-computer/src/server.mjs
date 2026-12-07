@@ -19,6 +19,15 @@ import { CloudRelay } from "./cloud.mjs";
 
 const config = loadConfig();
 const lock = join(stateDir, "controller.lock");
+
+function removeControllerLock() {
+  try {
+    unlinkSync(lock);
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("Could not remove the controller lock", error);
+  }
+}
+
 try {
   if (process.platform !== "win32") {
     try {
@@ -83,9 +92,7 @@ try {
   // not be read would lock out every client that holds it.
   if (e.code !== "ENOENT") {
     console.error(`Cannot read the local access token: ${e.message}`);
-    try {
-      unlinkSync(lock);
-    } catch {}
+    removeControllerLock();
     process.exit(1);
   }
   token = "";
@@ -218,15 +225,11 @@ function stop() {
   runner.closing = true;
   runner.active?.abort.abort();
   server.close(() => {
-    try {
-      unlinkSync(lock);
-    } catch {}
+    removeControllerLock();
     process.exit(0);
   });
   setTimeout(() => {
-    try {
-      unlinkSync(lock);
-    } catch {}
+    removeControllerLock();
     process.exit(0);
   }, 2000).unref();
 }
@@ -234,6 +237,8 @@ process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 process.on("exit", () => {
   try {
-    if (readFileSync(lock, "utf8") === String(process.pid)) unlinkSync(lock);
-  } catch {}
+    if (readFileSync(lock, "utf8") === String(process.pid)) removeControllerLock();
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("Could not read the controller lock on exit", error);
+  }
 });
