@@ -45,6 +45,19 @@ describe("markdown", () => {
   });
 });
 
+describe("operator docs", () => {
+  it("keeps docs/ to facts the code cannot check", () => {
+    const allowed = ["operations.md", "zima-controller.md"];
+    const present = files
+      .filter((file) => file.startsWith(`${join(REPO_ROOT, "docs")}/`) && file.endsWith(".md"))
+      .map((file) => relative(join(REPO_ROOT, "docs"), file))
+      .sort();
+    const extra = present.filter((file) => !allowed.includes(file));
+    expect(extra, "docs/ holds operator facts only. Delete a product plan, or add the file here when it records a fact the code cannot check.").toEqual([]);
+    expect(present).toEqual(allowed);
+  });
+});
+
 describe("operator runbook", () => {
   it("only names Convex functions that exist", () => {
     const runbook = join(REPO_ROOT, "docs/operations.md");
