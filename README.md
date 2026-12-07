@@ -17,5 +17,4 @@ The checks are the scripts in `package.json`; CI runs them in `.github/workflows
 - `DESIGN.md`: design tokens, kept equal to the stylesheet by a test
 - `docs/operations.md`: deployment, webhooks and operator commands
 - `docs/zima-controller.md`: the always-on controller
-- `docs/v2-plan.md`: the proposed v2 direction
 - `local-computer/README.md`: the LAN companion and desktop plugin
