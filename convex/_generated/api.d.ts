@@ -40,7 +40,6 @@ import type * as sync from "../sync.js";
 import type * as webhooks from "../webhooks.js";
 import type * as workspace from "../workspace.js";
 import type * as workspaceAccess from "../workspaceAccess.js";
-import type * as workspaceMigrations from "../workspaceMigrations.js";
 import type * as workspaceSchema from "../workspaceSchema.js";
 
 import type {
@@ -82,7 +81,6 @@ declare const fullApi: ApiFromModules<{
   webhooks: typeof webhooks;
   workspace: typeof workspace;
   workspaceAccess: typeof workspaceAccess;
-  workspaceMigrations: typeof workspaceMigrations;
   workspaceSchema: typeof workspaceSchema;
 }>;
 

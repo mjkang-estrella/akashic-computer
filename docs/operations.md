@@ -44,7 +44,6 @@ npx convex run --prod admin:refreshCatalogSnapshot '{"secret":"<operator-secret>
 - Deploy backend changes before enabling `NEXT_PUBLIC_CONNECTED_WORKSPACE` and before upgrading the site or a controller. To roll back, turn the flag off and redeploy; keep the additive tables and local session data. Never delete a controller's state directory as an upgrade step.
 - A working preview or mocked identity is not evidence that production OAuth works. Verify a real sign-in, a controller heartbeat and an inference job on the production site, in Safari, Chromium and the in-app browser.
 - Convex Auth is beta.
-- `workspaceMigrations:normalizeLegacySourceKeys` can be run once against an older development snapshot; it removes nothing.
 
 ## Deployment comparison rollout (not yet performed)
 

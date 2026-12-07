@@ -85,6 +85,42 @@ const datesInMono = {
   },
 };
 
+/**
+ * monitoredSources.ownerKey is the lookup key. Every writer has to go through
+ * normalizeOwnerKey, which trims and lowercases. A second writer that only
+ * lowercases misses the row on the next sync and inserts a duplicate.
+ */
+const ownerKeyNormalized = {
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      raw: 'Set ownerKey with normalizeOwnerKey from src/lib/atlas/huggingface.ts. A raw lowercase or trim drifts from the key sync and webhooks look up.',
+    },
+  },
+  create(context) {
+    return {
+      Property(node) {
+        const key = node.key;
+        const name = key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : null;
+        if (name !== "ownerKey") return;
+        const value = node.value;
+        if (!value) return;
+        if (value.type === "Identifier" && value.name === "ownerKey") return;
+        if (value.type === "CallExpression" && value.callee.type === "Identifier" && value.callee.name === "normalizeOwnerKey") return;
+        let callee = value.type === "CallExpression" ? value.callee : null;
+        while (callee && callee.type === "CallExpression") callee = callee.callee;
+        if (callee && callee.type === "MemberExpression" && callee.object.type === "Identifier" && callee.object.name === "v") return;
+        context.report({ node, messageId: "raw" });
+      },
+    };
+  },
+};
+
 export const akashic = {
-  rules: { "catalog-writes-through-helpers": catalogWrites, "dates-in-mono": datesInMono },
+  rules: {
+    "catalog-writes-through-helpers": catalogWrites,
+    "dates-in-mono": datesInMono,
+    "owner-key-normalized": ownerKeyNormalized,
+  },
 };
