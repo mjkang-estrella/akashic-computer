@@ -2,6 +2,44 @@
 
 const WRITE_METHODS = new Set(["insert", "patch", "replace", "delete"]);
 
+const noEmptyCatch = {
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      empty: "Handle or log the error. To ignore it intentionally, put '// akashic-allow-empty-catch: <reason>' inside the empty block and explain why.",
+    },
+  },
+  create(context) {
+    function checkBlock(block, reportAt) {
+      if (block.body.length !== 0) return;
+      const allowed = context.sourceCode.getCommentsInside(block).some((comment) =>
+        /^akashic-allow-empty-catch:\s*\S/.test(comment.value.trim()),
+      );
+      if (!allowed) context.report({ node: reportAt, messageId: "empty" });
+    }
+
+    return {
+      CatchClause(node) {
+        checkBlock(node.body, node);
+      },
+      CallExpression(node) {
+        const { callee } = node;
+        if (callee.type !== "MemberExpression") return;
+        const method = callee.computed ? callee.property.value : callee.property.name;
+        if (method !== "catch") return;
+        const handler = node.arguments[0];
+        if (handler?.type !== "ArrowFunctionExpression" && handler?.type !== "FunctionExpression") return;
+        if (handler.body.type === "BlockStatement") {
+          checkBlock(handler.body, handler);
+        } else if (handler.body.type === "Identifier" && handler.body.name === "undefined") {
+          context.report({ node: handler, messageId: "empty" });
+        }
+      },
+    };
+  },
+};
+
 /**
  * Catalog rows must be written through the helpers in convex/catalogSnapshot.ts,
  * which keep the list summary, dirty bucket and site cache tag in step with the
@@ -122,5 +160,6 @@ export const akashic = {
     "catalog-writes-through-helpers": catalogWrites,
     "dates-in-mono": datesInMono,
     "owner-key-normalized": ownerKeyNormalized,
+    "no-empty-catch": noEmptyCatch,
   },
 };

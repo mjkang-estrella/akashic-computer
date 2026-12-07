@@ -12,6 +12,11 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
+    files: ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
+    plugins: { akashic },
+    rules: { "akashic/no-empty-catch": "error" },
+  },
+  {
     // Upstream recipe sources and Hub metadata are parsed, never evaluated.
     files: ["convex/**/*.ts", "src/**/*.{ts,tsx}", "scripts/**/*.{ts,mjs}"],
     rules: { "no-eval": "error", "no-new-func": "error", "no-implied-eval": "error" },
@@ -20,7 +25,6 @@ const eslintConfig = defineConfig([
     files: ["convex/**/*.ts"],
     ignores: ["convex/_generated/**", "convex/catalogSnapshot.ts", "**/*.test.ts"],
     languageOptions: { parserOptions: { projectService: true } },
-    plugins: { akashic },
     rules: {
       "akashic/catalog-writes-through-helpers": [
         "error",
@@ -54,7 +58,6 @@ const eslintConfig = defineConfig([
   {
     files: ["src/app/**/*.{ts,tsx}", "src/components/**/*.{ts,tsx}"],
     ignores: ["**/*.test.{ts,tsx}"],
-    plugins: { akashic },
     rules: {
       "akashic/dates-in-mono": "error",
       "no-restricted-syntax": [
