@@ -13,3 +13,8 @@
 .comparison-status { border-left: 3px solid var(--color-ink, #292824); padding: .5rem 1rem; margin-block: 1rem; font-size: .85rem; }
 .comparison-fields label:has(input[type="checkbox"]) { flex-direction: row; align-items: center; }
 .comparison-fields input[type="checkbox"] { width: 18px; min-height: 18px; flex: none; }
+.comparison-page > div:first-child { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.comparison-fields, .comparison-status { background: var(--panel); }
+.comparison-status { border-color: var(--verify); }
+.comparison-option { border-top: 3px solid var(--meta); }
+.comparison-option dd { font-family: var(--font-plex-mono), monospace; font-size: 12px; }

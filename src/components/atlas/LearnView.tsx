@@ -17,7 +17,7 @@ export function LearnView({ slug }: { slug: string | null }) {
   return (
     <section className="pt-5">
       <header className="max-w-[820px] border-b border-line pb-6">
-        <h1
+        <div className="eyebrow">Reference library</div><h1
           id="docs-index-title"
           tabIndex={-1}
           className="max-w-[20ch] text-balance font-display text-[34px] font-semibold leading-tight outline-none"
@@ -33,7 +33,7 @@ export function LearnView({ slug }: { slug: string | null }) {
 
       <div className="mt-6 grid gap-8 lg:grid-cols-[190px_minmax(0,1fr)]">
         <aside
-          className="grid self-start gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end lg:sticky lg:top-4 lg:block"
+          className="surface p-4 grid self-start gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end lg:sticky lg:top-4 lg:block"
           aria-label="Docs overview"
         >
           <div>
@@ -63,12 +63,12 @@ export function LearnView({ slug }: { slug: string | null }) {
             return (
               <section key={category} className="border-b border-line pb-7 pt-1 first:pt-0">
                 <h2 className="font-display text-[20px] font-semibold">{category}</h2>
-                <div className="mt-3 border-y border-line">
+                <div className="surface mt-3 px-4">
                   {articles.map((candidate) => (
                     <Link
                       key={candidate.slug}
                       href={`/docs/${candidate.slug}`}
-                      className="group grid min-h-24 w-full gap-2 border-b border-linesoft px-1 py-4 text-left last:border-b-0 sm:grid-cols-[minmax(190px,0.8fr)_minmax(0,1.2fr)_80px_18px] sm:items-start sm:gap-5"
+                      className="group grid min-h-16 w-full gap-2 border-b border-linesoft px-1 py-4 text-left last:border-b-0 sm:grid-cols-[minmax(190px,0.8fr)_minmax(0,1.2fr)_80px_18px] sm:items-start sm:gap-5"
                     >
                       <span className="font-display text-[16px] font-semibold leading-snug group-hover:underline">
                         {candidate.title}

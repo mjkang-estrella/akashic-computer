@@ -20,7 +20,7 @@ export function releaseTimestamp(entry: ModelEntry): number {
   return Number.isFinite(parsed) ? parsed : entry.timestamp;
 }
 
-/** The most recently updated model sizes, drawn as the bars beside the home title. */
+/** Include recently updated sizes even when their original release is older. */
 export function recentlyUpdatedEntries(entries: ModelEntry[]): ModelEntry[] {
   return [...entries]
     .sort((a, b) => b.timestamp - a.timestamp || b.size.paramsB - a.size.paramsB)
@@ -57,10 +57,10 @@ export function releaseKey(entry: ModelEntry): string {
 }
 
 /** Releases newest first; ties resolve by name so every caller sees one order. */
-export function groupReleases(entries: ModelEntry[], scores: IntelligenceScores = {}): TimelineRelease[] {
+export function groupReleases(entries: ModelEntry[], scores: IntelligenceScores = {}, includeUnknownSizes = false): TimelineRelease[] {
   const releases = new Map<string, TimelineRelease>();
   for (const entry of entries) {
-    if (!(entry.size.paramsB > 0)) continue;
+    if (!includeUnknownSizes && !(entry.size.paramsB > 0)) continue;
     const key = releaseKey(entry);
     let release = releases.get(key);
     if (!release) {
@@ -131,7 +131,13 @@ function windowStart(releases: TimelineRelease[]): { start: number; end: number 
   return { start: end - TIMELINE_DAYS * DAY_MS, end };
 }
 
-/** Every release in the six months up to (and including) the newest one. */
+/** The feed can show releases without reported parameter counts, unlike the size chart. */
+export function feedReleases(entries: ModelEntry[]): TimelineRelease[] {
+  const releases = groupReleases(entries, {}, true);
+  const { start } = windowStart(releases);
+  return releases.filter(release => release.releasedAt >= start);
+}
+
 export function releaseTimeline(entries: ModelEntry[], scores: IntelligenceScores = {}): ReleaseTimeline {
   const all = groupReleases(entries, scores);
   const { start, end } = windowStart(all);
@@ -173,7 +179,7 @@ export function homeCatalogStats(entries: ModelEntry[]): HomeCatalogStats {
 }
 
 /**
- * The home page renders a fraction of the catalog: the recently updated bars, the release
+ * The home page renders a fraction of the catalog: recent activity, the release
  * timeline, the latest releases and recent changes. The server sends only those, in list order so sorting
  * ties resolve as they would against the full list, plus the counts.
  */
@@ -186,6 +192,7 @@ export function homeSnapshot(
   const all = groupReleases(hydrated, scores);
   const opening = recordBefore(all, windowStart(all).start);
   const shownReleases = new Set([
+    ...feedReleases(hydrated).map(release => release.key),
     ...releaseTimeline(hydrated).releases.map((release) => release.key),
     // The frontier opens at the best score before the window.
     ...(opening ? [opening.key] : []),

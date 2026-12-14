@@ -7,7 +7,9 @@ import {
   BENCHMARK_CATEGORIES,
   resolveOfficialBenchmarks,
   type BenchmarkCategoryId,
+  type ResolvedBenchmark,
 } from "@/lib/atlas/benchmarks";
+import { benchmarkScale } from "@/lib/atlas/benchmarkScale";
 import type { ModelEntry } from "@/lib/atlas/models";
 import { parameterCountLabel } from "@/lib/atlas/naming";
 import { FamilyLogo } from "./FamilyLogo";
@@ -59,13 +61,24 @@ export function BenchmarkView({
   );
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-8 pt-5 lg:grid-cols-[190px_minmax(0,1fr)]">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 pt-3 lg:gap-8 lg:pt-5 lg:grid-cols-[190px_minmax(0,1fr)]">
       <aside className="min-w-0 self-start lg:sticky lg:top-4" aria-label="Benchmark categories">
-        <p className="font-display text-[19px] font-semibold">Benchmarks</p>
-        <p className="mt-1 max-w-[30ch] text-[12.5px] leading-relaxed text-muted">
+        <select
+          aria-label="Filter benchmarks by category"
+          className="min-h-10 w-full rounded-[7px] border border-line bg-panel px-3 text-sm font-semibold lg:hidden"
+          value={category}
+          onChange={(event) => setCategory(event.target.value as CategoryFilter)}
+        >
+          <option value="all">All benchmarks ({benchmarks.length})</option>
+          {BENCHMARK_CATEGORIES.map((item) => (
+            <option key={item.id} value={item.id}>{item.label} ({categoryCounts.get(item.id) ?? 0})</option>
+          ))}
+        </select>
+        <p className="hidden font-display text-[19px] font-semibold lg:block">Benchmarks</p>
+        <p className="mt-1 hidden max-w-[30ch] text-[12.5px] leading-relaxed text-muted lg:block">
           Official scores published by model creators.
         </p>
-        <nav className="mt-4 flex flex-wrap gap-1.5 pb-1 lg:block" aria-label="Filter benchmarks">
+        <nav className="mt-4 hidden pb-1 lg:block" aria-label="Filter benchmarks">
           <CategoryButton
             label="All benchmarks"
             count={benchmarks.length}
@@ -87,19 +100,19 @@ export function BenchmarkView({
       <div id="benchmark-results" className="min-w-0">
         <header className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
           <div>
+            <div className="eyebrow hidden lg:block">Benchmarks</div>
             <h1 className="font-display text-[25px] font-semibold">Open model leaderboards</h1>
             <p className="mt-1 max-w-[72ch] text-[13px] leading-relaxed text-muted">
-              Models are ranked from higher to lower within the exact benchmark version shown.
+              Blue marks the highest score. Each chart scales to the scores shown.
             </p>
           </div>
-          <span className="font-mono text-[11.5px] text-faint">
+          <span className="hidden font-mono text-[11.5px] text-faint lg:block">
             {benchmarks.length} benchmarks · {resultCount} sourced results
           </span>
         </header>
 
-        <div className="border-b border-line bg-panel2/45 px-3 py-2.5 text-[12px] leading-relaxed text-muted">
-          Creator-reported results are not normalized retests. Prompts, reasoning effort, agent scaffolds,
-          and sampling can differ; use the linked report before treating small score gaps as meaningful.
+        <div className="border-b border-line bg-panel2/45 px-3 py-2 text-[12px] leading-relaxed text-muted">
+          Creator-reported scores may use different prompts and evaluation settings. Check the sources for close results.
         </div>
 
         {filtered.length === 0 ? (
@@ -110,14 +123,14 @@ export function BenchmarkView({
             </p>
           </div>
         ) : (
-          <div className="grid xl:grid-cols-2 xl:gap-x-6">
+          <div className="mt-3 grid grid-cols-1 gap-4 xl:grid-cols-2">
             {filtered.map((benchmark) => (
               <section
                 key={benchmark.id}
                 id={`benchmark-${benchmark.id}`}
-                className="min-w-0 scroll-mt-4 border-b border-line py-6 xl:[&:nth-child(odd)]:border-r xl:[&:nth-child(odd)]:pr-6"
+                className="surface min-w-0 scroll-mt-4 p-4"
               >
-                <header className="min-h-[118px]">
+                <header className="xl:min-h-[92px]">
                   <div>
                     <span className="font-mono text-[11px] font-semibold uppercase text-faint">
                       {BENCHMARK_CATEGORIES.find((item) => item.id === benchmark.category)?.label}
@@ -127,12 +140,6 @@ export function BenchmarkView({
                       {benchmark.description}
                     </p>
                   </div>
-                  <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-[11px]">
-                    <dt className="text-faint">Metric</dt>
-                    <dd className="break-words font-mono font-semibold">{benchmark.metric}</dd>
-                    <dt className="text-faint">Protocol</dt>
-                    <dd className="break-words text-muted" title={benchmark.protocol}>{benchmark.protocol}</dd>
-                  </dl>
                 </header>
 
                 <BenchmarkBarChart benchmark={benchmark} onOpen={onOpen} />
@@ -149,57 +156,101 @@ function BenchmarkBarChart({
   benchmark,
   onOpen,
 }: {
-  benchmark: ReturnType<typeof resolveOfficialBenchmarks>[number];
+  benchmark: ResolvedBenchmark;
   onOpen: (entry: ModelEntry) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
   const results = expanded ? benchmark.results : benchmark.results.slice(0, 8);
+  const { ticks, baseline, fraction } = benchmarkScale(results.map(result => result.score), benchmark.maxScore);
+  const percent = (score: number) => `${fraction(score) * 100}%`;
 
   return (
-    <div className="mt-4 border-y border-line">
-      <ol id={listId} aria-label={`${benchmark.name} ranked results`} className="divide-y divide-linesoft">
-        {results.map((result) => {
-          const displayName = result.modelName ?? result.entry.name;
-          const score = Number.isInteger(result.score) ? result.score.toFixed(0) : result.score.toFixed(1);
-          return (
-            <li key={result.repo} value={result.rank} className="grid min-w-0 grid-cols-[2ch_20px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-3 text-[12px]">
-              <span aria-hidden="true" className="self-start font-mono tabular-nums text-muted">{result.rank}</span>
-              <FamilyLogo familyId={result.entry.family.id} familyName={result.entry.family.name} size={20} />
-              <button
-                type="button"
-                onClick={() => onOpen(result.entry)}
-                className="min-w-0 break-words text-left font-semibold hover:underline hover:underline-offset-2"
-                aria-label={`Open ${displayName}, ranked ${result.rank} with a score of ${score}`}
+    <>
+      <p className="mt-2 font-mono text-xs text-muted">
+        {benchmark.metric} · {benchmark.results.length} {benchmark.results.length === 1 ? "model" : "models"}
+      </p>
+      <div className="overflow-x-auto pt-7 pb-1">
+        <div className="relative ml-12 mr-1" style={{ minWidth: results.length * 46 }}>
+          <div aria-hidden="true" className="absolute inset-x-0 top-0 h-48">
+            {ticks.map((tick) => (
+              <div
+                key={tick}
+                className={`absolute inset-x-0 border-t border-line ${tick !== baseline ? "border-dashed" : ""}`}
+                style={{ bottom: percent(tick) }}
               >
-                {displayName}
-              </button>
-              <a href={result.sourceUrl} target="_blank" rel="noreferrer"
-                aria-label={`Open ${result.sourceLabel} for ${displayName}`}
-                className="flex min-h-8 min-w-8 items-center justify-center text-muted hover:text-ink">
-                <HugeiconsIcon icon={ArrowUpRight01Icon} size={16} strokeWidth={1.8} aria-hidden="true" />
-              </a>
-              <div aria-hidden="true" className="col-start-3 flex items-center gap-3">
-                <span className="h-2 flex-1 bg-panel2">
-                  <span className="block h-full bg-ink/75" style={{ width: `${Math.max(0, Math.min(100, result.score / benchmark.maxScore * 100))}%` }} />
+                <span className={`absolute right-full mr-2 -translate-y-1/2 font-mono text-xs ${tick === baseline && baseline > 0 ? "font-bold text-meta" : "text-muted"}`}>
+                  {tick}
                 </span>
-                <span className="font-mono text-[13px] font-medium tabular-nums">{score}</span>
               </div>
-              <p className="col-start-3 col-end-5 break-words text-[11px] leading-relaxed text-muted">
-                {parameterCountLabel(result.entry.size)} · {result.sourceLabel}{result.note ? ` · ${result.note}` : ""}
-                <span className="sr-only"> · {score} {benchmark.metric}</span>
-              </p>
-            </li>
-          );
-        })}
-      </ol>
-      {benchmark.results.length > 8 ? (
+            ))}
+          </div>
+          <ol id={listId} aria-label={`${benchmark.name} ranked results`} className="relative flex pb-36">
+            {results.map((result) => {
+              const name = result.modelName ?? result.entry.name;
+              const leader = result.rank === 1;
+              return (
+                <li key={result.repo} value={result.rank} className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpen(result.entry)}
+                    aria-label={`Open ${name}, ranked ${result.rank} with a score of ${result.score}`}
+                    title={`${name} · #${result.rank} · ${result.score} ${benchmark.metric}`}
+                    className="group relative flex h-48 w-full items-end justify-center"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-[72%] max-w-14 rounded-t-[4px] group-hover:bg-ink group-focus-visible:bg-ink ${leader ? "bg-meta" : "bg-faint"}`}
+                      style={{ height: percent(result.score) }}
+                    >
+                      <span className={`absolute bottom-full left-1/2 mb-1 -translate-x-1/2 bg-panel px-0.5 font-mono text-[13px] font-semibold tabular-nums ${leader ? "text-meta" : "text-ink"}`}>
+                        {result.score}
+                      </span>
+                    </span>
+                    <span className={`absolute right-1/2 top-full mt-3 w-32 origin-top-right -rotate-[62deg] text-right text-[12px] leading-4 [overflow-wrap:anywhere] group-hover:underline group-focus-visible:underline ${leader ? "font-bold text-meta" : "font-medium"}`}>
+                      {name}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      </div>
+      {benchmark.results.length > 8 && (
         <button type="button" aria-expanded={expanded} aria-controls={listId}
-          onClick={() => setExpanded(!expanded)} className="my-2 min-h-9 rounded-[7px] border border-line px-3 text-[12px] font-semibold hover:border-ink">
+          onClick={() => setExpanded(!expanded)} className="mb-2 min-h-9 rounded-[7px] border border-line px-3 text-[13px] font-semibold hover:border-ink">
           {expanded ? "Show top 8" : `Show all ${benchmark.results.length}`}
         </button>
-      ) : null}
-    </div>
+      )}
+      <details className="border-t border-line text-[13px]">
+        <summary className="cursor-pointer pt-3 font-semibold text-muted hover:text-ink">
+          Rankings, sources and protocol
+        </summary>
+        <p className="my-3 leading-relaxed text-muted">{benchmark.protocol}</p>
+        {benchmark.results.map((result) => {
+          const name = result.modelName ?? result.entry.name;
+          return (
+            <div key={result.repo} className="flex items-start gap-2 border-t border-linesoft py-3">
+              <span className="w-5 font-mono text-muted">{result.rank}</span>
+              <FamilyLogo familyId={result.entry.family.id} familyName={result.entry.family.name} size={20} />
+              <div className="min-w-0 flex-1 break-words">
+                <button type="button" onClick={() => onOpen(result.entry)} className="text-left font-semibold hover:underline">{name}</button>
+                <p className="mt-1 text-xs text-muted">
+                  {parameterCountLabel(result.entry.size)} ·{" "}
+                  <a href={result.sourceUrl} target="_blank" rel="noreferrer" aria-label={`Open ${result.sourceLabel} for ${name}`} className="text-meta hover:underline">
+                    {result.sourceLabel}
+                    <HugeiconsIcon icon={ArrowUpRight01Icon} size={14} className="inline" aria-hidden="true" />
+                  </a>
+                  {result.note && ` · ${result.note}`}
+                </p>
+              </div>
+              <span className="font-mono font-semibold">{result.score}</span>
+            </div>
+          );
+        })}
+      </details>
+    </>
   );
 }
 

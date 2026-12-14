@@ -14,6 +14,7 @@ import {
 import type { ModelEntry } from "@/lib/atlas/models";
 import type { IntelligenceIndex } from "@/lib/atlas/capabilityTypes";
 import type { MaterialChange } from "@/lib/atlas/types";
+import { useFollowing } from "./Discovery";
 import { CatalogGroupRow } from "./CatalogGroupRow";
 import { ReleaseTimeline, shortDate, type TimelineMetric } from "./ReleaseTimeline";
 
@@ -167,7 +168,13 @@ export function HomeView({
   const hasScores = timeline.releases.some((release) => release.score !== null);
   // Capability leads when any release in the window has a score.
   const metric: TimelineMetric = hasScores ? chosenMetric ?? "intelligence" : "size";
+  const following = useFollowing();
+  const [onlyFollowing, setOnlyFollowing] = useState(false);
+  const filtered = onlyFollowing && following.size > 0;
   const latest = useMemo(() => latestReleases(entries), [entries]);
+  const visibleReleases = filtered
+    ? latestReleases(entries.filter((entry) => following.has(entry.family.id)))
+    : latest;
   const changes = useMemo(() => {
     const known = new Set(entries.map((entry) => entry.slug));
     const seen = new Set<string>();
@@ -245,6 +252,16 @@ export function HomeView({
       <div className="mt-14 grid gap-12 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-16">
         <section aria-labelledby="latest-releases-title" className="min-w-0">
           <SectionHeader id="latest-releases-title" title="Latest releases">
+            {following.size > 0 && (
+              <button
+                type="button"
+                className={`${quietLink} aria-pressed:text-verify aria-pressed:underline`}
+                aria-pressed={filtered}
+                onClick={() => setOnlyFollowing(!filtered)}
+              >
+                Following · {following.size}
+              </button>
+            )}
             <Link href="/models" className={quietLink}>
               All models
               <HugeiconsIcon icon={ArrowRight01Icon} size={14} strokeWidth={2} aria-hidden="true" />
@@ -259,11 +276,13 @@ export function HomeView({
                 </div>
               ))}
             </div>
-          ) : latest.length === 0 ? (
-            <p className="py-8 text-[13px] text-muted">Releases appear here after the first catalog sync.</p>
+          ) : visibleReleases.length === 0 ? (
+            <p className="py-8 text-[13px] text-muted">
+              {filtered ? "No recent releases from followed families." : "Releases appear here after the first catalog sync."}
+            </p>
           ) : (
             <ol className="divide-y divide-linesoft">
-              {latest.map((group, index) => (
+              {visibleReleases.map((group, index) => (
                 <li
                   key={group.key}
                   onPointerEnter={() => setPointedKey(releaseKey(group.latest))}

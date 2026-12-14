@@ -26,6 +26,7 @@ import type { ContextChoice, RigProfile } from "@/lib/atlas/types";
 import { LexiconHint } from "./LexiconHint";
 import { RunningModelLink, useOnlineDeployments } from "../workspace/RunningModelLink";
 import type { GgufFile } from "@/lib/atlas/ggufFiles";
+import { familyUrl, Follow } from "./Discovery";
 import { FamilyLogo } from "./FamilyLogo";
 import { ModelCapabilityCharts } from "./ModelCapabilityCharts";
 import type { CapabilityComparisons } from "@/lib/atlas/capabilityTypes";
@@ -195,7 +196,8 @@ export function ModelDetailView({
 
 
   return (
-    <article className="pt-5" aria-labelledby="model-detail-title">
+    <article className="model-record pt-5" aria-labelledby="model-detail-title">
+      <div className="flex flex-wrap items-center gap-3 pb-3">
       <Link
         href="/models"
         className="inline-flex min-h-10 items-center gap-1.5 text-[12.5px] font-semibold text-muted hover:text-ink"
@@ -203,7 +205,10 @@ export function ModelDetailView({
         <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.8} aria-hidden="true" />
         Models
       </Link>
-
+      <span className="text-faint">/</span>
+      <Link className="text-sm font-semibold text-meta" href={familyUrl(entry.family.id)}>{entry.family.name}</Link>
+      <Follow id={entry.family.id} name={entry.family.name}/>
+      </div>
       <header className={`border-b border-line pb-5 pt-2 ${entry.introduction ? "grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:gap-10" : ""}`}>
         <div className="min-w-0">
           <div
@@ -268,6 +273,13 @@ export function ModelDetailView({
           </section>
         ) : null}
       </header>
+      <nav className="record-links" aria-label="Model sections">
+        {capabilityComparisons?.[variant] && <a href="#capability-title">Capability</a>}
+        {entry.benchmarkRefs.length > 0 && <a href="#benchmark-evidence-title">Benchmarks</a>}
+        <a href="#artifact-title">Artifacts · {artifacts.length}</a>
+        <a href="#recipes-title">Runtime recipes</a>
+        {displayMaterialChanges.length > 0 && <a href="#model-history-title">History</a>}
+      </nav>
 
       {capabilityComparisons?.[variant] ? <ModelCapabilityCharts comparison={capabilityComparisons[variant]} /> : null}
 

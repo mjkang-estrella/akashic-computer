@@ -21,6 +21,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   return [
     { url: SITE, ...(latest ? { lastModified: latest } : {}) },
     { url: `${SITE}/models`, ...(latest ? { lastModified: latest } : {}) },
+    { url: `${SITE}/families` },
+    ...Array.from(new Set(entries?.map(entry => entry.family.id)), id => ({ url: `${SITE}/families/${encodeURIComponent(id)}` })),
     { url: `${SITE}/benchmarks` },
     { url: `${SITE}/docs` },
     { url: `${SITE}/docs/lexicon` },

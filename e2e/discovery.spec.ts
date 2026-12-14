@@ -57,3 +57,34 @@ test("serves crawlable model pages, real 404s, sitemap and feeds", async ({ page
   await expect(page.locator("section[aria-labelledby='model-catalog-title']").getByRole("link", { name: /^Open / }).filter({ visible: true }).first())
     .toHaveAttribute("href", /^\/models\/[a-z0-9-]+$/);
 });
+
+test("follows a family across routes and remembers the theme", async ({ page }) => {
+  await page.goto("/families");
+  const row = page.getByRole("article").first();
+  const follow = row.getByRole("button");
+  await follow.click();
+  await expect(follow).toHaveAttribute("aria-pressed", "true");
+  await row.getByRole("link").click();
+  await expect(page.getByRole("heading", { name: "Release history" })).toBeVisible();
+  await expect(page.getByRole("button", { pressed: true, name: /^Follow / })).toHaveCount(1);
+  await page.getByRole("button", { name: "Dark mode" }).click();
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const filter = page.getByRole("button", { name: "Following · 1" });
+  await filter.click();
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await page.goto("/families");
+  await follow.click();
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await page.goto("/");
+  await expect(filter).toHaveCount(0);
+});
+
+test("discovery pages fit a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const route of ["/", "/families", "/families/qwen", "/models", "/docs", "/models/glm-glm-5-3-flash-321b"]) {
+    await page.goto(route);
+    await expect(page.locator("main h1")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(360);
+  }
+});

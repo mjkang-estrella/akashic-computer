@@ -73,7 +73,7 @@ export function DocsArticleView({
 
       <div className="mt-6 grid gap-10 lg:grid-cols-[minmax(0,820px)_200px] lg:items-start lg:justify-between">
         <div className="min-w-0">
-          <div className="border-y border-ink py-4">
+          <div className="rounded-r-lg border-l-4 border-verify bg-verifysoft p-4">
             <p className="font-mono text-[11px] font-semibold text-faint">Key idea</p>
             <p className="mt-1 max-w-[68ch] text-[15px] font-medium leading-relaxed">
               {article.takeaway}
@@ -132,7 +132,7 @@ export function DocsArticleView({
             </section>
           ))}
 
-          <section className="border-b border-line py-7">
+          <section className="surface mt-4 p-5">
             <h2 className="font-display text-[21px] font-semibold">Primary sources</h2>
             <div className="mt-3 border-y border-line">
               {article.sources.map((source) => (
@@ -184,7 +184,7 @@ export function DocsArticleView({
           </section>
         </div>
 
-        <aside className="sticky top-4 hidden lg:block" aria-label="In this article">
+        <aside className="surface sticky top-4 hidden p-4 lg:block" aria-label="In this article">
           <p className="font-mono text-[11px] font-semibold text-faint">In this article</p>
           <nav className="mt-2 border-t border-line">
             {article.sections.map((section) => (
@@ -229,7 +229,7 @@ export function LexiconArticleView() {
           "Runtime and hardware",
           "Evidence and trust",
         ].map((category) => (
-          <section key={category} className="border-b border-line py-7">
+          <section key={category} className="surface mt-4 p-5">
             <h2 className="font-display text-[23px] font-semibold">{category}</h2>
             <dl className="mt-3">
               {LEARN_TERMS.filter((term) => term.category === category).map((term) => (

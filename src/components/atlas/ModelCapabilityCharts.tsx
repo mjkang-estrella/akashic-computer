@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { benchmarkScale } from "@/lib/atlas/benchmarkScale";
 import type { CapabilityComparison, CapabilityMetric, CapabilityModel } from "@/lib/atlas/capabilityTypes";
 
 const scoreLabel = (value: number | null | undefined) => value == null ? "—" : Number(value.toFixed(1)).toString();
@@ -21,24 +22,27 @@ function BenchmarkChart({ metric, models }: { metric: CapabilityMetric; models: 
     if (right == null) return -1;
     return right - left || Number(b.current) - Number(a.current) || a.name.localeCompare(b.name);
   });
-  const maximum = Math.max(25, Math.ceil(Math.max(0, ...sorted.map(m => m.scores[metric.id] ?? 0)) / 25) * 25);
+  const { ticks, baseline: minimum, fraction } = benchmarkScale(
+    sorted.map(model => model.scores[metric.id]),
+    metric.unit === "%" ? 100 : undefined,
+  );
   const left = 40, top = 18, baseline = 208, step = (width - left - 8) / Math.max(1, sorted.length);
   const barWidth = Math.min(44, step * 0.73);
   return <figure className="min-w-0" aria-labelledby={titleId}>
     <figcaption id={titleId} className="font-display text-[17px] font-semibold">{metric.name}</figcaption>
     <div ref={container} className="mt-3 h-[350px]">
       <svg width="100%" height="350" viewBox={`0 0 ${width} 350`} role="img" aria-labelledby={titleId}>
-        <desc>{metric.protocol}. Higher is better. Current model highlighted in blue. Missing scores are shown as a dash. Exact values and sources follow in Sources and evaluation settings.</desc>
-        {[0, 1, 2, 3, 4].map(tick => {
-          const value = maximum * tick / 4, y = baseline - (baseline - top) * tick / 4;
-          return <g key={tick}>
-            <line x1={left} x2={width - 8} y1={y} y2={y} stroke="var(--line)" strokeDasharray="2 4" />
-            <text x={left - 7} y={y + 4} textAnchor="end" fill="var(--muted)" className="font-mono text-[11px]">{scoreLabel(value)}</text>
+        <desc>{metric.protocol}. Higher is better. Axis from {minimum} to {ticks[ticks.length - 1]} {metric.unit}. Current model highlighted in blue. Missing scores are shown as a dash. Exact values and sources follow in Sources and evaluation settings.</desc>
+        {ticks.map(value => {
+          const y = baseline - (baseline - top) * fraction(value);
+          return <g key={value}>
+            <line x1={left} x2={width - 8} y1={y} y2={y} stroke="var(--line)" strokeDasharray={value === minimum ? undefined : "2 4"} />
+            <text x={left - 7} y={y + 4} textAnchor="end" fill={value === minimum && minimum > 0 ? "var(--meta)" : "var(--muted)"} className="font-mono text-[11px]">{value}</text>
           </g>;
         })}
         {sorted.map((model, index) => {
           const value = model.scores[metric.id] ?? null, x = left + step * (index + 0.5);
-          const height = value === null ? 0 : (baseline - top) * value / maximum;
+          const height = value === null ? 0 : (baseline - top) * fraction(value);
           const y = baseline - height;
           const name = model.name.length > 33 ? `${model.name.slice(0, 30)}…` : model.name;
           const words = name.split(" ");

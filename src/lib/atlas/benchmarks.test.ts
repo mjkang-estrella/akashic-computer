@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { benchmarkScale } from "./benchmarkScale";
 import { OFFICIAL_BENCHMARKS, resolveOfficialBenchmarks } from "./benchmarks";
 import { modelEntry } from "../../../test/catalogFixture";
 
@@ -45,6 +46,37 @@ describe("official benchmark leaderboards", () => {
         expect(previous.score).toBeGreaterThanOrEqual(current.score);
         if (previous.score === current.score) expect(current.rank).toBe(previous.rank);
       }
+    }
+  });
+});
+
+describe("benchmark chart scale", () => {
+  const ticksFor = (...values: number[]) => benchmarkScale(values, 100).ticks;
+
+  it("ignores missing peer scores and scales point indexes beyond 100", () => {
+    const scale = benchmarkScale([null, 102, undefined, 104]);
+    expect(scale.ticks).toEqual(benchmarkScale([102, 104]).ticks);
+    expect(scale.fraction(102)).toBeGreaterThan(0);
+    expect(scale.fraction(104)).toBeLessThanOrEqual(1);
+    expect(scale.fraction(104)).toBeGreaterThan(scale.fraction(102));
+    expect(benchmarkScale([null, undefined]).ticks).toEqual(ticksFor());
+  });
+
+  it("adapts to close scores at any level", () => {
+    for (const low of [12, 48, 93]) {
+      const ticks = ticksFor(low, low + 1.7);
+      expect(ticks[0]).toBeLessThan(low);
+      expect(ticks.at(-1)!).toBeGreaterThanOrEqual(low + 1.7);
+      expect(ticks.at(-1)! - ticks[0]).toBeLessThan(5);
+    }
+  });
+
+  it("keeps ties, single results and boundary scores on a valid scale", () => {
+    for (const values of [[0, 100], [84, 84], [100], [0, 0.1], [99.9, 100]]) {
+      const ticks = ticksFor(...values);
+      expect(ticks[0]).toBeLessThanOrEqual(Math.min(...values));
+      expect(ticks.at(-1)!).toBeGreaterThanOrEqual(Math.max(...values));
+      expect(ticks.every((tick, i) => tick >= 0 && tick <= 100 && (!i || tick > ticks[i - 1]))).toBe(true);
     }
   });
 });

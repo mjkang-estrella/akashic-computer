@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { FamilyLogo } from "./FamilyLogo";
 import { useMemo } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowUpRight01Icon, SearchRemoveIcon } from "@hugeicons/core-free-icons";
@@ -27,7 +28,7 @@ interface SearchItem {
 
 function searchItems(families: Family[], entries: ModelEntry[]): SearchItem[] {
   const familyItems: SearchItem[] = families.map((family) => ({
-    href: `/models?family=${encodeURIComponent(family.id)}`,
+    href: `/families/${encodeURIComponent(family.id)}`,
     id: `family-${family.id}`,
     kind: "Family",
     title: family.name,
@@ -106,7 +107,7 @@ export function SearchView({
   return (
     <section id="search-results" className="pt-5" aria-label="Search results">
       <header className="border-b border-line pb-4">
-        <h2 className="font-display text-[25px] font-semibold">Search</h2>
+        <div className="eyebrow">Catalog</div><h1>Search</h1>
         <p className="mt-1 text-[13px] text-muted">
           Results for <b className="font-semibold text-ink">“{query.trim()}”</b>
         </p>
@@ -131,9 +132,9 @@ export function SearchView({
           </button>
         </div>
       ) : (
-        <div className="grid gap-7 py-5 lg:grid-cols-3">
+        <div className="grid items-start gap-4 py-5 lg:grid-cols-3">
           {groups.map((group) => (
-            <section key={group.kind}>
+            <section className="surface p-4" key={group.kind}>
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-[0.12em] text-muted">
                 {group.kind === "Family" ? "Families" : `${group.kind}s`}
               </h3>
@@ -143,6 +144,7 @@ export function SearchView({
                     key={item.id}
                     className="flex min-w-0 items-start gap-2 border-b border-linesoft py-2.5 last:border-b-0"
                   >
+                    {item.kind === "Family" && <FamilyLogo familyId={item.target.familyId} familyName={item.title} size={28}/>}
                     <Link
                       href={item.href}
                       prefetch={false}

@@ -112,10 +112,10 @@ function ComparisonEditor({ initial, saved, savedId }: { initial: Selection[]; s
   const [assessmentLimit, setAssessmentLimit] = useState(20);
   const relevantChanges = materialChanges.filter((c) => selections.some((s) => s.configuration.modelSlug === c.modelSlug));
   return <section className="comparison-page">
-    <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-xs uppercase tracking-widest text-muted">For your computer</p>
+    <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="eyebrow">Comparison lab</p>
       <h1>Compare deployments</h1></div><Link className="text-sm underline" href="/compare?mode=scenario">Explore hypothetical precision</Link></div>
-    <p className="my-4 max-w-3xl text-sm leading-relaxed text-muted">Balance model capability, quantization fidelity, memory, context, and responsiveness. Use the evidence available; unknown results stay visible.</p>
-    <details className="my-5 border-y border-line py-3" open={!selections.length}>
+    <p className="my-4 max-w-3xl text-sm leading-relaxed text-muted">Compare up to four files by capability, fidelity, memory use and speed. Missing measurements stay visible.</p>
+    <details className="surface my-4 px-4 py-2" open={!selections.length}>
       <summary className="min-h-11 cursor-pointer py-3 font-semibold">Add a model and exact quantization · {selections.length}/4 selected</summary>
       <div className="comparison-fields">
         <label>Find a model<input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search catalog" /></label>
@@ -124,7 +124,7 @@ function ComparisonEditor({ initial, saved, savedId }: { initial: Selection[]; s
       </div>
       {currentModel ? [...new Set(currentModel.artifacts.map((a) => a.repo))].map((repo) => <ArtifactBuildPicker key={repo} repo={repo} modelSlug={currentModel.slug} modelName={currentModel.name} onAdd={add} />) : null}
     </details>
-    <details className="my-5 border-y border-line py-3">
+    <details className="surface my-4 px-4 py-2">
       <summary className="min-h-11 cursor-pointer py-3 font-semibold">Defaults and constraints · {computer.name} · {workload.totalMemoryBytes / 1e9} GB total ceiling · {workload.contextTokens.toLocaleString()} token target</summary>
       <p className="text-xs text-muted">Workload targets apply to every option without changing runtime settings. Computer edits set defaults for new options; apply them explicitly to replace the computers of existing options.</p>
       <ComputerEditor profile={computer} onChange={setComputer} />
