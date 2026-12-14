@@ -17,8 +17,18 @@ for (const width of [1280, 390]) {
     const figures = await capability.locator("figure").evaluateAll(nodes => nodes.map(n => ({ x: n.getBoundingClientRect().x, y: n.getBoundingClientRect().y })));
     if (width > 700) expect(new Set(figures.map(f => f.y)).size).toBe(1);
     else expect(new Set(figures.map(f => f.x)).size).toBe(1);
+    const axes = () => capability.locator("figure svg").evaluateAll(charts =>
+      charts.map(chart => Array.from(chart.querySelectorAll("g:has(line) text"), tick => Number(tick.textContent))),
+    );
+    const withAnchors = await axes();
     await capability.getByLabel("Closed anchors").uncheck();
     await expect(capability.locator("svg g title")).toHaveCount(9);
+    const peersOnly = await axes();
+    expect(peersOnly).not.toEqual(withAnchors);
+    for (const ticks of peersOnly) {
+      expect(ticks[0]).toBeGreaterThan(0);
+      expect(ticks.at(-1)).toBeGreaterThan(ticks[0]);
+    }
     await capability.getByText("Sources & evaluation settings", { exact: true }).click();
     await expect(capability.getByRole("link", { name: /GLM-5.3-Flash/ })).toBeVisible();
     await expect(page.getByRole("region", { name: "Available artifacts" })).toBeVisible();

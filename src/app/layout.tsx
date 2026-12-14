@@ -53,10 +53,11 @@ export default function RootLayout({
 }>) {
   return (
     <html
-      lang="en"
+      lang="en" suppressHydrationWarning
       className={`${plexSans.variable} ${plexMono.variable} ${stixTwo.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
+        <script dangerouslySetInnerHTML={{ __html: `try { if(localStorage.getItem("akashic:theme")==="dark") document.documentElement.dataset.theme="dark" } catch { /* storage disabled */ }` }} />
         <AppProviders>
           {children}
         </AppProviders>

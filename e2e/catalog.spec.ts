@@ -188,11 +188,25 @@ for (const width of [1280, 390, 360]) {
     const list = page.getByRole("list", { name: /ranked results/ }).first();
     await expect(list).toBeVisible();
     expect(await list.getByRole("listitem").count()).toBeLessThanOrEqual(8);
+    const bars = list.getByRole("button");
+    const first = bars.first();
+    await expect(first).toHaveAccessibleName(/ranked 1 with a score/);
+    const heights = await bars.evaluateAll((buttons) =>
+      buttons.map((button) => button.firstElementChild!.getBoundingClientRect().height),
+    );
+    expect(heights[0]).toBeGreaterThan(100);
+    expect(heights).toEqual([...heights].sort((a, b) => b - a));
     const section = list.locator("xpath=ancestor::section");
+    await expect(section.getByRole("group", { name: /score scale/ })).toHaveCount(0);
+    expect(heights[0] - heights[heights.length - 1]).toBeGreaterThan(70);
+    await section.getByText("Rankings, sources and protocol").click();
+    await expect(section.getByRole("link").first()).toHaveAttribute("href", /^https:/);
     const disclosure = section.getByRole("button", { name: /Show all|Show top/ });
     if (await disclosure.count()) {
       await disclosure.click();
       await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      const lastHeight = await bars.last().evaluate((button) => button.firstElementChild!.getBoundingClientRect().height);
+      expect(lastHeight).toBeGreaterThan(0);
       await disclosure.click();
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

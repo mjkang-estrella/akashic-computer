@@ -7,6 +7,8 @@ import { fetchCachedCatalogEntry } from "./CatalogProvider";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  DashboardSquare01Icon,
+  Layers01Icon,
   ArrowLeftRightIcon,
   Briefcase01Icon,
   ComputerIcon,
@@ -21,6 +23,7 @@ import { DEFAULT_CONTEXT, DEFAULT_PRESET_ID, HARDWARE_PRESETS, RIG_PRESETS } fro
 import { resolveProfile } from "@/lib/atlas/fit";
 import type { ContextChoice, RigProfile } from "@/lib/atlas/types";
 import { CompareDrawer } from "./CompareDrawer";
+import { ThemeButton } from "../ThemeButton";
 import { FitBar } from "./FitBar";
 import { comparisonEnabled } from "@/lib/atlas/comparisonFlags";
 import { useDeploymentComparison } from "../comparison/ComparisonProvider";
@@ -145,6 +148,8 @@ export function AtlasShell({ children }: { children: ReactNode }) {
   const ui = useMemo(() => ({ rig, context, setContext, checked, toggleChecked }), [rig, context, checked, toggleChecked]);
 
   const navigation = [
+    { href: "/", label: "Dashboard", icon: DashboardSquare01Icon, active: pathname === "/" },
+    { href: "/families", label: "Families", icon: Layers01Icon, active: pathname.startsWith("/families") },
     { href: "/models", label: "Models", icon: CubeIcon, active: pathname.startsWith("/models") },
     { href: "/benchmarks", label: "Benchmarks", icon: ChartColumnIcon, active: pathname.startsWith("/benchmarks") },
     { href: "/compare", label: "Compare", icon: ArrowLeftRightIcon, active: pathname.startsWith("/compare") },
@@ -157,8 +162,8 @@ export function AtlasShell({ children }: { children: ReactNode }) {
   return (
     <AtlasUiContext.Provider value={ui}>
       <div className="min-h-screen pb-28">
-        <header className="border-b border-line bg-paper">
-          <div className="mx-auto grid w-full max-w-[1440px] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3 px-5 py-3 lg:grid-cols-[auto_minmax(280px,420px)_minmax(0,1fr)_auto] lg:gap-x-5">
+        <header className="site-header">
+          <div className="site-grid">
             <Link href="/" aria-label="Akashic Computer home" className="flex min-h-11 items-center gap-2.5 text-left sm:min-h-9">
               <AkashicMark className="flex-none text-ink" />
               <span className="font-display text-[19px] font-semibold leading-none">Akashic Computer</span>
@@ -166,7 +171,7 @@ export function AtlasShell({ children }: { children: ReactNode }) {
             <Suspense fallback={<SearchInputShell />}>
               <CatalogSearchInput />
             </Suspense>
-            <nav aria-label="Primary" className="col-span-3 row-start-2 flex flex-wrap min-w-0 items-center gap-1 lg:col-span-1 lg:col-start-3 lg:row-start-1 lg:justify-end">
+            <nav aria-label="Primary" className="site-nav">
               {navigation.filter(item => (connectedWorkspaceEnabled || !["/workspace", "/computers"].includes(item.href)) && (comparisonEnabled || item.href !== "/compare")).map((item) => (
                 <Link
                   key={item.href}
@@ -178,8 +183,10 @@ export function AtlasShell({ children }: { children: ReactNode }) {
                   {item.label}
                 </Link>
               ))}
-            <AccountControl /></nav>
-            <div className="col-start-3 row-start-1 justify-self-end lg:col-start-4">
+            </nav>
+            <div className="site-tools">
+              <ThemeButton />
+              <AccountControl />
               <FitBar
                 presetId={presetId}
                 manualGb={manualGb}

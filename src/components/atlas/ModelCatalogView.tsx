@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   AiVisionRecognitionIcon,
@@ -110,7 +111,7 @@ export function ModelCatalogSkeleton({ detail = false }: { detail?: boolean }) {
         <div>
           <h1 id="model-catalog-loading-title" className="font-display text-[25px] font-semibold">Models</h1>
           <p className="mt-1 max-w-[68ch] text-[13px] leading-relaxed text-muted">
-            Open-weight releases ordered by their most recent release or material update. Expand grouped models to choose a size and checkpoint.
+            Newest releases and updates first. Expand a model to explore sizes and checkpoints.
           </p>
         </div>
         <SkeletonBlock className="h-4 w-16" />
@@ -562,9 +563,10 @@ export function ModelCatalogView({
     <section className="pt-5" aria-labelledby="model-catalog-title">
       <header className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-5">
         <div>
+          <Link href="/families" className="eyebrow">Family directory ↗</Link>
           <h1 id="model-catalog-title" className="font-display text-[25px] font-semibold">Models</h1>
           <p className="mt-1 max-w-[68ch] text-[13px] leading-relaxed text-muted">
-            Open-weight releases ordered by their most recent release or material update. Expand grouped models to choose a size and checkpoint.
+            Newest releases and updates first. Expand a model to explore sizes and checkpoints.
           </p>
         </div>
         <span className="font-mono text-[13px] text-muted">{entries.length} of {allGroups.length} models</span>
@@ -640,7 +642,7 @@ export function ModelCatalogView({
               </button>
             </div>
           ) : (
-            <div className="border-b border-line">
+            <div className="surface catalog-list">
               <div className="hidden grid-cols-[240px_125px_64px_260px_150px_minmax(0,1fr)_36px] border-b border-line px-2 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted lg:grid">
                 <span>Model</span>
                 <span>Parameters</span>

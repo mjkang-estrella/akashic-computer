@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { ThemeButton } from "./ThemeButton";
 import { AkashicMark } from "./brand/AkashicMark";
 import { AccountControl, connectedWorkspaceEnabled } from "./AccountControl";
 import { hasConvex } from "./AppProviders";
@@ -23,6 +24,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
           className="flex flex-wrap items-center gap-5 text-[13px]"
         >
           {[
+            ["/", "Dashboard"],
+            ["/families", "Families"],
             ["/models", "Models"],
             ["/benchmarks", "Benchmarks"],
             ["/docs", "Docs"],
@@ -32,9 +35,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             <Link
               key={href}
               href={href}
-              aria-current={pathname.startsWith(href) ? "page" : undefined}
+              aria-current={pathname === href ? "page" : undefined}
               className={
-                pathname.startsWith(href)
+                pathname === href
                   ? "font-semibold text-ink"
                   : "text-muted"
               }
@@ -43,7 +46,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
             </Link>
           ))}
         </nav>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-3">
+          <ThemeButton />
           <AccountControl />
         </div>
       </header>
